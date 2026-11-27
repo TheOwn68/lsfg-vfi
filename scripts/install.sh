@@ -231,8 +231,9 @@ info "Building bridge"
 make LSFG_SRC="$SRC"
 
 info "Building AppImage"
+mkdir -p src-tauri/binaries dist
 cp build/bridge src-tauri/binaries/bridge
-mkdir -p dist && cp src/index.html dist/index.html
+cp src/index.html dist/index.html
 ./node_modules/.bin/tauri build
 
 APP="$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -1)"
