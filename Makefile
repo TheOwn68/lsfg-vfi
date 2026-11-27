@@ -24,6 +24,7 @@ INCLUDES := \
 	-I$(VENDOR)/vulkan \
 	-I$(LSFG_SRC)/lsfg-vk-pipeline/include \
 	-I$(LSFG_SRC)/lsfg-vk-pipeline/src \
+	-I$(LSFG_SRC)/lsfg-vk-pipeline/shaders \
 	-I$(LSFG_SRC)/lsfg-vk-helper/include
 
 .PHONY: all clean check
