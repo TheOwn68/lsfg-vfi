@@ -17,6 +17,7 @@ export interface RunOptions {
   fp16: boolean;
   gpu: string;
   audio: boolean;
+  vaapi: boolean;
 }
 
 export type Progress = (line: string) => void;
@@ -125,10 +126,14 @@ export function runPipeline(
   const encodeArgs = [
     "-v",
     "error",
-    "-init_hw_device",
-    "vaapi=va:/dev/dri/renderD128",
-    "-filter_hw_device",
-    "va",
+    ...(opts.vaapi
+      ? [
+          "-init_hw_device",
+          "vaapi=va:/dev/dri/renderD128",
+          "-filter_hw_device",
+          "va",
+        ]
+      : []),
     "-f",
     "rawvideo",
     "-pix_fmt",
@@ -141,12 +146,9 @@ export function runPipeline(
     "-",
     // Audio input must be declared before output options like -vf / -map.
     ...(opts.audio ? ["-i", opts.input] : []),
-    "-vf",
-    "format=nv12,hwupload",
-    "-c:v",
-    "h264_vaapi",
-    "-qp",
-    "20",
+    ...(opts.vaapi
+      ? ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "20"]
+      : ["-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "fast", "-crf", "18"]),
     ...(opts.audio ? ["-map", "0:v:0", "-map", "1:a:0?", "-c:a", "copy"] : []),
     "-y",
     opts.output,

@@ -347,6 +347,13 @@ int main(int argc, char** argv) {
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
         std::cerr << "[bridge] Error: " << e.what() << "\n";
+        const std::string message{e.what()};
+        if (message.find("DLL") != std::string::npos ||
+            message.find("shader") != std::string::npos) {
+            std::cerr << "[bridge] Your lsfg-vk.dll is incompatible or corrupt.\n"
+                      << "[bridge] Install the latest Lossless Scaling from Steam\n"
+                      << "[bridge] and point --dll at its lsfg-vk.dll.\n";
+        }
         return EXIT_FAILURE;
     }
 }

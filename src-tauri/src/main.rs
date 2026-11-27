@@ -51,6 +51,7 @@ struct Detected {
     ffmpeg: Option<String>,
     ffprobe: Option<String>,
     gpu: String,
+    vaapi: bool,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +71,7 @@ struct RunOptions {
     fp16: bool,
     gpu: String,
     audio: bool,
+    vaapi: bool,
 }
 
 #[derive(Serialize)]
@@ -209,6 +211,15 @@ fn detect(app: tauri::AppHandle) -> Detected {
         ffmpeg: which("ffmpeg"),
         ffprobe: which("ffprobe"),
         gpu: env::var("LSFG_GPU").unwrap_or_default(),
+        vaapi: fs::read_dir("/dev/dri")
+            .map(|entries| {
+                entries.flatten().any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("renderD")
+                })
+            })
+            .unwrap_or(false),
     };
     debug_log(&format!(
         "detect: dll={:?} bridge={:?} ffmpeg={:?}",
@@ -304,23 +315,38 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
 
     let mut encode_args: Vec<String> = vec![
         "-v".into(), "error".into(),
-        "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
-        "-filter_hw_device".into(), "va".into(),
+    ];
+    if opts.vaapi {
+        encode_args.extend([
+            "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
+            "-filter_hw_device".into(), "va".into(),
+        ]);
+    }
+    encode_args.extend([
         "-f".into(), "rawvideo".into(),
         "-pix_fmt".into(), "rgba".into(),
         "-s".into(), format!("{}x{}", opts.width, opts.height),
         "-r".into(), format!("{}", target_fps),
         "-i".into(), "-".into(),
-    ];
+    ]);
     // Audio input must be declared before output options like -vf / -map.
     if opts.audio {
         encode_args.extend(["-i".into(), opts.input.clone()]);
     }
-    encode_args.extend([
-        "-vf".into(), "format=nv12,hwupload".into(),
-        "-c:v".into(), "h264_vaapi".into(),
-        "-qp".into(), "20".into(),
-    ]);
+    if opts.vaapi {
+        encode_args.extend([
+            "-vf".into(), "format=nv12,hwupload".into(),
+            "-c:v".into(), "h264_vaapi".into(),
+            "-qp".into(), "20".into(),
+        ]);
+    } else {
+        encode_args.extend([
+            "-vf".into(), "format=yuv420p".into(),
+            "-c:v".into(), "libx264".into(),
+            "-preset".into(), "fast".into(),
+            "-crf".into(), "18".into(),
+        ]);
+    }
     if opts.audio {
         encode_args.extend([
             "-map".into(), "0:v:0".into(),

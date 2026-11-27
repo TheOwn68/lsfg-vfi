@@ -10,6 +10,7 @@ export interface Detected {
   ffmpeg: string | null;
   ffprobe: string | null;
   gpu: string;
+  vaapi: boolean;
 }
 
 const home = homedir();
@@ -96,5 +97,12 @@ export function detect(projectRoot: string): Detected {
     ffmpeg: which("ffmpeg"),
     ffprobe: which("ffprobe"),
     gpu: process.env.LSFG_GPU ?? "",
+    vaapi: (() => {
+      try {
+        return readdirSync("/dev/dri").some((n) => n.startsWith("renderD"));
+      } catch {
+        return false;
+      }
+    })(),
   };
 }

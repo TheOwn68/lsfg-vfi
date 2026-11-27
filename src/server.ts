@@ -73,6 +73,7 @@ const server = Bun.serve({
           fp16: body.fp16 === true,
           gpu: String(body.gpu ?? found.gpu ?? ""),
           audio: body.audio !== false,
+          vaapi: body.vaapi !== false,
         };
 
         if (!opts.input || !opts.output) return json({ error: "input and output required" }, 400);

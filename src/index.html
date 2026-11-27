@@ -164,6 +164,7 @@
     </div>
     <div class="row" style="margin-top:12px">
       <label class="toggle"><input type="checkbox" id="audio" checked /> Copy audio</label>
+      <label class="toggle"><input type="checkbox" id="vaapi" /> GPU encode (VA-API)</label>
       <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
     </div>
     <div class="field" id="gpuField" style="display:none;margin-top:12px">
@@ -225,11 +226,13 @@ async function loadDetect() {
   $("dll").value = detected.dll || "";
   $("lsfgsrc").value = detected.lsfgSrc || "";
   $("bridge").value = detected.bridge || "";
+  $("vaapi").checked = detected.vaapi === true;
   $("checks").innerHTML =
     check(`DLL ${detected.dll ? "found" : "missing"}`, !!detected.dll) +
     check(`bridge ${detected.bridge ? "built" : "not built"}`, !!detected.bridge, true) +
     check(`ffmpeg ${detected.ffmpeg ? "found" : "missing"}`, !!detected.ffmpeg) +
-    check(`ffprobe ${detected.ffprobe ? "found" : "missing"}`, !!detected.ffprobe);
+    check(`ffprobe ${detected.ffprobe ? "found" : "missing"}`, !!detected.ffprobe) +
+    check(`VA-API ${detected.vaapi ? "available" : "unavailable (CPU encode)"}`, !!detected.vaapi, true);
 }
 
 let probedInfo = null;
@@ -331,6 +334,7 @@ $("run").addEventListener("click", async () => {
       performance: $("performance").checked,
       fp16: $("fp16").checked,
       audio: $("audio").checked,
+      vaapi: $("vaapi").checked,
       gpu: $("gpuOverride").checked ? $("gpu").value.trim() : "",
     });
     const jobId = typeof result === "string" ? result : result.id;
