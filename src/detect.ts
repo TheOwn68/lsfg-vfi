@@ -36,7 +36,13 @@ function configDll(): string | null {
     try {
       const text = readFileSync(file, "utf8");
       const match = text.match(/^\s*dll\s*=\s*"([^"]+)"/m);
-      if (match?.[1] && existsSync(match[1])) return match[1];
+      if (!match?.[1]) continue;
+      const candidate = match[1];
+      // v1 configs point at Lossless.dll; v2 needs lsfg-vk.dll.
+      const dll = candidate.endsWith("lsfg-vk.dll")
+        ? candidate
+        : join(candidate, "..", "lsfg-vk.dll");
+      if (existsSync(dll)) return dll;
     } catch {
       // ignore unreadable config
     }

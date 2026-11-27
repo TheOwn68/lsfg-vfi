@@ -27,6 +27,9 @@ if [ ! -f "$ROOT/package.json" ]; then
       mkdir -p "$CACHE"
       echo "Standalone installer: fetching lsfg-vfi source into $REPO_DIR"
       git clone --depth 1 https://github.com/TheOwn68/lsfg-vfi.git "$REPO_DIR"
+    else
+      echo "Updating cached lsfg-vfi source"
+      git -C "$REPO_DIR" pull --ff-only 2>/dev/null || true
     fi
   fi
   ROOT="$REPO_DIR"
@@ -211,7 +214,13 @@ for candidate in \
 done
 fi
 if [ -z "$DLL" ] && [ -f "$HOME/.config/lsfg-vk/conf.toml" ]; then
-  DLL="$(sed -n 's/^[[:space:]]*dll[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.config/lsfg-vk/conf.toml" | head -1)"
+  configured="$(sed -n 's/^[[:space:]]*dll[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.config/lsfg-vk/conf.toml" | head -1)"
+  # v1 configs point at Lossless.dll; v2 needs lsfg-vk.dll in the same dir.
+  if [ "$(basename "$configured")" = "lsfg-vk.dll" ]; then
+    DLL="$configured"
+  else
+    [ -f "$(dirname "$configured")/lsfg-vk.dll" ] && DLL="$(dirname "$configured")/lsfg-vk.dll"
+  fi
 fi
 if [ -z "$DLL" ] || [ ! -f "$DLL" ]; then
   echo

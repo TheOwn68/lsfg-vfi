@@ -119,9 +119,17 @@ fn config_dll() -> Option<String> {
             if line.starts_with("dll") {
                 if let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) {
                     if b > a {
-                        let candidate = &line[a + 1..b];
-                        if exists(candidate) {
-                            return Some(candidate.to_string());
+                        let candidate = PathBuf::from(&line[a + 1..b]);
+                        // v1 configs point at Lossless.dll; v2 needs lsfg-vk.dll.
+                        let dll = if candidate.file_name().and_then(|n| n.to_str())
+                            == Some("lsfg-vk.dll")
+                        {
+                            candidate
+                        } else {
+                            candidate.parent().unwrap_or(Path::new("")).join("lsfg-vk.dll")
+                        };
+                        if dll.exists() {
+                            return Some(dll.to_string_lossy().into_owned());
                         }
                     }
                 }
