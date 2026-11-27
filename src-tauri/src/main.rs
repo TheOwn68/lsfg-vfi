@@ -72,6 +72,7 @@ struct RunOptions {
     gpu: String,
     audio: bool,
     vaapi: bool,
+    interp_height: u32,
 }
 
 #[derive(Serialize)]
@@ -299,11 +300,23 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         }
     }
 
+    let interp_h = if opts.interp_height > 0 && opts.interp_height < opts.height {
+        opts.interp_height - (opts.interp_height % 2)
+    } else {
+        opts.height
+    };
+    let interp_w = if interp_h == opts.height {
+        opts.width
+    } else {
+        (opts.width as f64 * interp_h as f64 / opts.height as f64).round() as u32 / 2 * 2
+    };
+    let scaled = interp_h != opts.height;
+
     let target_fps = opts.fps * opts.multiplier as f64;
     let mut bridge_args: Vec<String> = vec![
         "--dll".into(), opts.dll.clone(),
-        "--width".into(), opts.width.to_string(),
-        "--height".into(), opts.height.to_string(),
+        "--width".into(), interp_w.to_string(),
+        "--height".into(), interp_h.to_string(),
         "--flow".into(), opts.flow.to_string(),
         "--multiplier".into(), opts.multiplier.to_string(),
         if opts.performance { "--performance".into() } else { "--no-performance".into() },
@@ -314,8 +327,21 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         bridge_args.push(opts.gpu.clone());
     }
 
+    let mut decode_args: Vec<String> = vec![
+        "-v".into(), "error".into(), "-i".into(), opts.input.clone(),
+    ];
+    if scaled {
+        decode_args.extend([
+            "-vf".into(), format!("scale={}:{}", interp_w, interp_h),
+        ]);
+    }
+    decode_args.extend([
+        "-f".into(), "rawvideo".into(),
+        "-pix_fmt".into(), "rgba".into(),
+        "-".into(),
+    ]);
     let mut decode = Command::new(&opts.ffmpeg)
-        .args(["-v", "error", "-i", &opts.input, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .args(&decode_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -341,7 +367,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     encode_args.extend([
         "-f".into(), "rawvideo".into(),
         "-pix_fmt".into(), "rgba".into(),
-        "-s".into(), format!("{}x{}", opts.width, opts.height),
+        "-s".into(), format!("{}x{}", interp_w, interp_h),
         "-r".into(), format!("{}", target_fps),
         "-i".into(), "-".into(),
     ]);
@@ -349,15 +375,20 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     if opts.audio {
         encode_args.extend(["-i".into(), opts.input.clone()]);
     }
+    let upscale = if scaled {
+        format!("scale={}:{},", opts.width, opts.height)
+    } else {
+        String::new()
+    };
     if opts.vaapi {
         encode_args.extend([
-            "-vf".into(), "format=nv12,hwupload".into(),
+            "-vf".into(), format!("{}format=nv12,hwupload", upscale),
             "-c:v".into(), "h264_vaapi".into(),
             "-qp".into(), "20".into(),
         ]);
     } else {
         encode_args.extend([
-            "-vf".into(), "format=yuv420p".into(),
+            "-vf".into(), format!("{}format=yuv420p", upscale),
             "-c:v".into(), "libx264".into(),
             "-preset".into(), "fast".into(),
             "-crf".into(), "18".into(),

@@ -18,6 +18,14 @@ export interface RunOptions {
   gpu: string;
   audio: boolean;
   vaapi: boolean;
+  interpHeight: number; // 0 = full resolution
+}
+
+export function scaledSize(width: number, height: number, targetHeight: number) {
+  if (!targetHeight || targetHeight >= height) return { width, height };
+  const h = targetHeight - (targetHeight % 2);
+  const w = Math.round((width * h) / height / 2) * 2;
+  return { width: w, height: h };
 }
 
 export type Progress = (line: string) => void;
@@ -94,14 +102,15 @@ export function runPipeline(
     if (!existsSync(path)) return Promise.reject(new Error(`${name} not found: ${path}`));
   }
 
+  const interp = scaledSize(opts.width, opts.height, opts.interpHeight);
   const targetFps = opts.fps * opts.multiplier;
   const bridgeArgs = [
     "--dll",
     opts.dll,
     "--width",
-    String(opts.width),
+    String(interp.width),
     "--height",
-    String(opts.height),
+    String(interp.height),
     "--flow",
     String(opts.flow),
     "--multiplier",
@@ -116,6 +125,9 @@ export function runPipeline(
     "error",
     "-i",
     opts.input,
+    ...(interp.height !== opts.height
+      ? ["-vf", `scale=${interp.width}:${interp.height}`]
+      : []),
     "-f",
     "rawvideo",
     "-pix_fmt",
@@ -139,7 +151,7 @@ export function runPipeline(
     "-pix_fmt",
     "rgba",
     "-s",
-    `${opts.width}x${opts.height}`,
+    `${interp.width}x${interp.height}`,
     "-r",
     String(targetFps),
     "-i",
@@ -147,8 +159,24 @@ export function runPipeline(
     // Audio input must be declared before output options like -vf / -map.
     ...(opts.audio ? ["-i", opts.input] : []),
     ...(opts.vaapi
-      ? ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "20"]
-      : ["-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "fast", "-crf", "18"]),
+      ? [
+          "-vf",
+          `${interp.height !== opts.height ? `scale=${opts.width}:${opts.height},` : ""}format=nv12,hwupload`,
+          "-c:v",
+          "h264_vaapi",
+          "-qp",
+          "20",
+        ]
+      : [
+          "-vf",
+          `${interp.height !== opts.height ? `scale=${opts.width}:${opts.height},` : ""}format=yuv420p`,
+          "-c:v",
+          "libx264",
+          "-preset",
+          "fast",
+          "-crf",
+          "18",
+        ]),
     ...(opts.audio ? ["-map", "0:v:0", "-map", "1:a:0?", "-c:a", "copy"] : []),
     "-y",
     opts.output,

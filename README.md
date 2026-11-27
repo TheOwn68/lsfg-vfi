@@ -110,6 +110,7 @@ bun src/server.ts    # http://127.0.0.1:31340
 ## Settings
 
 - **Multiplier**: 2×–8× generated frames per source frame
+- **Interpolation resolution**: Full, 720p, or 480p. Lower resolutions are much faster (lsfg generates ~95 fps at 720p vs ~48 at 1080p) and the output is upscaled back to the source resolution — softer, but a good speed/quality trade
 - **Flow scale**: 0.25–1.0 (0.5 is a good default)
 - **Performance mode**: ON: on Intel iGPUs it is the difference between ~4 fps and ~100 fps
 - **FP16**: OFF: crashes on Intel UHD 620

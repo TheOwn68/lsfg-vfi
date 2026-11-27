@@ -151,6 +151,14 @@
         </select>
       </div>
       <div class="field">
+        <label>Interpolation resolution</label>
+        <select id="interpHeight">
+          <option value="0">Full (best quality)</option>
+          <option value="720">720p (faster, softer)</option>
+          <option value="480">480p (fastest, softest)</option>
+        </select>
+      </div>
+      <div class="field">
         <label>Flow scale</label>
         <div class="slider-row">
           <input type="range" id="flow" min="0.25" max="1" step="0.05" value="0.5" />
@@ -335,6 +343,7 @@ $("run").addEventListener("click", async () => {
       fp16: $("fp16").checked,
       audio: $("audio").checked,
       vaapi: $("vaapi").checked,
+      interpHeight: Number($("interpHeight").value) || 0,
       gpu: $("gpuOverride").checked ? $("gpu").value.trim() : "",
     });
     const jobId = typeof result === "string" ? result : result.id;
