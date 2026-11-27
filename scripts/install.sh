@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# One-command installer for lsfg-vfi.
+#
+#   ./scripts/install.sh          install everything and build the AppImage
+#   ./scripts/install.sh --check  preflight only, no changes
+#
+# Nothing from lsfg-vk is bundled. This script clones lsfg-vk into a local
+# cache, builds the bridge against it, and produces an AppImage on YOUR
+# machine from YOUR DLL. No third-party binary is ever uploaded.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/lsfg-vfi"
+LSFG_DIR="$CACHE/lsfg-vk"
+BUN="$HOME/.bun/bin/bun"
+CHECK_ONLY=0
+[ "${1:-}" = "--check" ] && CHECK_ONLY=1
+
+ok()   { printf '  \033[32mOK\033[0m   %s\n' "$1"; }
+miss() { printf '  \033[31mMISS\033[0m %s\n' "$1"; }
+info() { printf '\033[1m%s\033[0m\n' "$1"; }
+
+detect_distro() {
+  [ -f /etc/os-release ] || { echo "unknown"; return; }
+  . /etc/os-release
+  echo "${ID:-unknown}"
+}
+
+DISTRO="$(detect_distro)"
+
+install_pkgs() {
+  local -a pkgs=("$@")
+  [ ${#pkgs[@]} -eq 0 ] && return 0
+  info "Installing system packages: ${pkgs[*]}"
+  case "$DISTRO" in
+    arch|manjaro|endeavouros)
+      sudo pacman -S --needed "${pkgs[@]}"
+      ;;
+    debian|ubuntu|linuxmint|pop)
+      sudo apt-get update -qq && sudo apt-get install -y "${pkgs[@]}"
+      ;;
+    fedora|rhel|centos)
+      sudo dnf install -y "${pkgs[@]}"
+      ;;
+    *)
+      echo "Unsupported distro '$DISTRO'. Install these manually: ${pkgs[*]}"
+      return 1
+      ;;
+  esac
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+check_deps() {
+  local -a missing=()
+  info "Preflight check ($DISTRO)"
+
+  for tool in g++ pkg-config ffmpeg ffprobe git; do
+    if have "$tool"; then ok "$tool"; else miss "$tool"; missing+=("$tool"); fi
+  done
+  if have "$BUN" || have bun; then ok "bun"; else miss "bun"; missing+=("bun"); fi
+  if have cargo; then ok "cargo"; else miss "cargo"; missing+=("cargo"); fi
+
+  if pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
+    ok "webkit2gtk-4.1 $(pkg-config --modversion webkit2gtk-4.1)"
+  else
+    miss "webkit2gtk-4.1"; missing+=("webkit2gtk-4.1")
+  fi
+  local vk_libs
+  vk_libs="$(ldconfig -p 2>/dev/null || true)"
+  if grep -q 'libvulkan\.so' <<<"$vk_libs"; then
+    ok "vulkan loader"
+  else
+    miss "vulkan loader"; missing+=("vulkan-loader")
+  fi
+
+  if [ ${#missing[@]} -eq 0 ]; then
+    echo "All dependencies present."
+    return 0
+  fi
+
+  echo "Missing: ${missing[*]}"
+  if [ "$CHECK_ONLY" = 1 ]; then
+    return 1
+  fi
+
+  local -a sys_pkgs=()
+  case "$DISTRO" in
+    arch|manjaro|endeavouros)
+      # bun/cargo are installed via their own installers below.
+      for p in "${missing[@]}"; do
+        case "$p" in
+          webkit2gtk-4.1) sys_pkgs+=(webkit2gtk-4.1) ;;
+          vulkan-loader)  sys_pkgs+=(vulkan-loader vulkan-headers) ;;
+          g++|pkg-config|ffmpeg|ffprobe|git) : ;; # mapped below
+          *) sys_pkgs+=("$p") ;;
+        esac
+      done
+      have g++       || sys_pkgs+=(gcc)
+      have pkg-config || sys_pkgs+=(pkgconf)
+      have ffmpeg    || sys_pkgs+=(ffmpeg)
+      have ffprobe   || sys_pkgs+=(ffmpeg)
+      have git       || sys_pkgs+=(git)
+      ;;
+    debian|ubuntu|linuxmint|pop)
+      for p in "${missing[@]}"; do
+        case "$p" in
+          webkit2gtk-4.1) sys_pkgs+=(libwebkit2gtk-4.1-dev) ;;
+          vulkan-loader)  sys_pkgs+=(libvulkan-dev) ;;
+          g++)            sys_pkgs+=(g++) ;;
+          pkg-config)     sys_pkgs+=(pkg-config) ;;
+          ffmpeg|ffprobe) sys_pkgs+=(ffmpeg) ;;
+          git)            sys_pkgs+=(git) ;;
+        esac
+      done
+      ;;
+    fedora|rhel|centos)
+      for p in "${missing[@]}"; do
+        case "$p" in
+          webkit2gtk-4.1) sys_pkgs+=(webkit2gtk4.1-devel) ;;
+          vulkan-loader)  sys_pkgs+=(vulkan-loader-devel vulkan-headers) ;;
+          g++)            sys_pkgs+=(gcc-c++) ;;
+          pkg-config)     sys_pkgs+=(pkgconf-pkg-config) ;;
+          ffmpeg|ffprobe) sys_pkgs+=(ffmpeg) ;;
+          git)            sys_pkgs+=(git) ;;
+        esac
+      done
+      ;;
+  esac
+
+  if [ ${#sys_pkgs[@]} -gt 0 ]; then
+    # de-dupe
+    local -a uniq=()
+    for p in "${sys_pkgs[@]}"; do
+      case " ${uniq[*]} " in *" $p "*) ;; *) uniq+=("$p") ;; esac
+    done
+    install_pkgs "${uniq[@]}"
+  fi
+
+  if ! have "$BUN" && ! have bun; then
+    info "Installing bun to $BUN"
+    mkdir -p "$(dirname "$BUN")"
+    curl -fsSL https://bun.sh/install | BUN_INSTALL="$HOME/.bun" bash
+  fi
+  if ! have cargo; then
+    info "Installing rustup"
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+    # shellcheck disable=SC1091
+    source "$HOME/.cargo/env" || true
+  fi
+}
+
+check_deps
+
+if [ "$CHECK_ONLY" = 1 ]; then
+  exit 0
+fi
+
+# Locate bun binary for the rest of the script.
+if have "$BUN"; then BUN_BIN="$BUN"; else BUN_BIN="$(command -v bun)"; fi
+
+# --- lsfg-vk source -------------------------------------------------------
+info "Preparing lsfg-vk source"
+if [ -n "${LSFG_SRC:-}" ] && [ -d "$LSFG_SRC/lsfg-vk-pipeline" ]; then
+  SRC="$LSFG_SRC"
+elif [ -d "$LSFG_DIR/lsfg-vk-pipeline" ]; then
+  SRC="$LSFG_DIR"
+  git -C "$LSFG_DIR" pull --ff-only 2>/dev/null || true
+else
+  mkdir -p "$CACHE"
+  echo "Cloning lsfg-vk (CC-BY-NC-ND-4.0) into $LSFG_DIR"
+  git clone --depth 1 https://git.lsfg-vk.dev/lsfg-vk.git "$LSFG_DIR"
+  SRC="$LSFG_DIR"
+fi
+
+# lsfg-vk upstream keeps sources under src/; build script expects the dir
+# containing lsfg-vk-pipeline/, so locate it if needed.
+if [ ! -d "$SRC/lsfg-vk-pipeline" ] && [ -d "$SRC/src/lsfg-vk-pipeline" ]; then
+  SRC="$SRC/src"
+fi
+ok "source: $SRC"
+
+# --- DLL ------------------------------------------------------------------
+DLL=""
+if [ -n "${LSFG_DLL:-}" ] && [ -f "$LSFG_DLL" ]; then
+  DLL="$LSFG_DLL"
+fi
+if [ -z "$DLL" ]; then
+for candidate in \
+  "$HOME/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll" \
+  "$HOME/.steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"; do
+  [ -f "$candidate" ] && { DLL="$candidate"; break; }
+done
+fi
+if [ -z "$DLL" ] && [ -f "$HOME/.config/lsfg-vk/conf.toml" ]; then
+  DLL="$(sed -n 's/^[[:space:]]*dll[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.config/lsfg-vk/conf.toml" | head -1)"
+fi
+if [ -z "$DLL" ] || [ ! -f "$DLL" ]; then
+  echo
+  echo "lsfg-vk.dll not found. Install Lossless Scaling from Steam, then"
+  echo "re-run with: LSFG_DLL=/path/to/lsfg-vk.dll $0"
+  echo "Continuing without it (you can set it in the GUI later)."
+else
+  ok "DLL: $DLL"
+fi
+
+# --- JS deps + build ------------------------------------------------------
+cd "$ROOT"
+info "Installing JS dependencies"
+"$BUN_BIN" install
+
+info "Building bridge"
+make LSFG_SRC="$SRC"
+
+info "Building AppImage"
+cp build/bridge src-tauri/binaries/bridge
+mkdir -p dist && cp src/index.html dist/index.html
+./node_modules/.bin/tauri build
+
+APP="$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -1)"
+if [ -z "$APP" ]; then
+  echo "AppImage was not produced." >&2
+  exit 1
+fi
+chmod +x "$APP"
+
+# --- install locally ------------------------------------------------------
+mkdir -p "$HOME/.local/bin"
+cp "$APP" "$HOME/.local/bin/lsfg-vfi.AppImage"
+mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/lsfg-vfi.desktop" <<DESKTOP
+[Desktop Entry]
+Name=lsfg-vfi
+Comment=Fast video frame interpolation
+Exec=$ROOT/run-app.sh
+Type=Application
+Terminal=false
+Categories=Video;Multimedia;
+DESKTOP
+update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+
+echo
+info "Done"
+echo "  AppImage : $HOME/.local/bin/lsfg-vfi.AppImage"
+echo "  App menu : lsfg-vfi"
+echo "  Launch   : $ROOT/run-app.sh"
+echo
+echo "If the DLL was not found, paste its path into the DLL field in the app."

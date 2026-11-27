@@ -1,6 +1,6 @@
 # lsfg-vfi
 
-Fast video frame interpolation using your own lsfg-vk engine. Decode video → generate frames with lsfg → encode with VA-API. No neural network, no minutes-long waits for short clips.
+Fast video frame interpolation using your own [lsfg-vk](https://git.lsfg-vk.dev/lsfg-vk) engine. Decode video → generate frames with lsfg → encode with VA-API. No neural network, no minutes-long waits for short clips.
 
 A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript (Bun); a small C++ bridge talks to lsfg-vk's pipeline API: the only part that must be C++, since that API has no C ABI.
 
@@ -14,10 +14,58 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 
 - FFmpeg + ffprobe with `h264_vaapi`
 - Vulkan + Vulkan-Hpp (headers vendored, patched for header version >= 350)
-- G++ with C++20 + LTO
+- G++ with C++20 + LTO, plus webkit2gtk-4.1 (Tauri)
 - Bun and Node package manager for the Tauri CLI
 - Rust toolchain (for the native app)
-- lsfg-vk source tree and `lsfg-vk.dll`
+- lsfg-vk source tree and `lsfg-vk.dll` (from your own Lossless Scaling install)
+
+### Install requirements by distro
+
+**Arch / Manjaro / EndeavourOS**
+
+```bash
+sudo pacman -S --needed base-devel gcc pkgconf git ffmpeg \
+  vulkan-headers vulkan-loader webkit2gtk-4.1
+curl -fsSL https://bun.sh/install | bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+```
+
+**Debian / Ubuntu / Linux Mint / Pop!_OS**
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential g++ pkg-config git ffmpeg libvulkan-dev \
+  libwebkit2gtk-4.1-dev curl
+curl -fsSL https://bun.sh/install | bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+```
+
+**Fedora / RHEL / CentOS**
+
+```bash
+sudo dnf install -y gcc-c++ pkgconf-pkg-config git ffmpeg \
+  vulkan-loader-devel vulkan-headers webkit2gtk4.1-devel curl
+curl -fsSL https://bun.sh/install | bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+```
+
+Then verify with:
+
+```bash
+./scripts/install.sh --check
+```
+
+## One-command install
+
+```bash
+./scripts/install.sh
+```
+
+This runs the preflight check, installs missing packages, clones lsfg-vk into
+a local cache, builds the bridge, builds the AppImage, and installs it to
+`~/.local/bin/lsfg-vfi.AppImage` with a desktop entry. It needs your
+`lsfg-vk.dll`: set `LSFG_DLL=/path/to/lsfg-vk.dll` if auto-detection fails,
+or paste the path into the app later.
 
 ## Build
 
