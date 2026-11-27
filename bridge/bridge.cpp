@@ -22,6 +22,9 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "lsfg-vk-helper/vkhelper.hpp"
@@ -31,6 +34,9 @@ namespace {
 struct Options {
     std::string dll;
     std::string gpu;
+    std::string shmIn;
+    std::string shmOut;
+    uint64_t frameCount = 0;
     uint32_t width = 0;
     uint32_t height = 0;
     float flow = 0.5F;
@@ -53,6 +59,9 @@ Options parseArgs(int argc, char** argv) {
         };
         if (arg == "--dll") opts.dll = needsValue("--dll");
         else if (arg == "--gpu") opts.gpu = needsValue("--gpu");
+        else if (arg == "--shm-in") opts.shmIn = needsValue("--shm-in");
+        else if (arg == "--shm-out") opts.shmOut = needsValue("--shm-out");
+        else if (arg == "--frame-count") opts.frameCount = std::stoull(needsValue("--frame-count"));
         else if (arg == "--width") opts.width = static_cast<uint32_t>(std::stoul(needsValue("--width")));
         else if (arg == "--height") opts.height = static_cast<uint32_t>(std::stoul(needsValue("--height")));
         else if (arg == "--flow") opts.flow = std::stof(needsValue("--flow"));
@@ -226,6 +235,73 @@ void writeAll(int fd, const std::vector<uint8_t>& data) {
     }
 }
 
+struct SharedWriter {
+    int fd{-1};
+    uint8_t* data{nullptr};
+    size_t size{0};
+    size_t offset{0};
+
+    SharedWriter(const std::string& path, size_t bytes) {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+        if (fd < 0) fail("Cannot create shared output file: " + path);
+        if (::ftruncate(fd, static_cast<off_t>(bytes)) != 0)
+            fail("Cannot size shared output file");
+        void* map = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (map == MAP_FAILED) fail("Cannot mmap shared output file");
+        data = static_cast<uint8_t*>(map);
+        size = bytes;
+    }
+
+    void write(const std::vector<uint8_t>& frame) {
+        if (offset + frame.size() > size) fail("Shared output buffer full");
+        std::memcpy(data + offset, frame.data(), frame.size());
+        offset += frame.size();
+    }
+
+    ~SharedWriter() {
+        if (data) ::munmap(data, size);
+        if (fd >= 0) ::close(fd);
+    }
+};
+
+struct SharedReader {
+    int fd{-1};
+    uint8_t* data{nullptr};
+    size_t mapped{0};
+
+    explicit SharedReader(const std::string& path) {
+        fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) fail("Cannot open shared input file: " + path);
+    }
+
+    void grow(size_t bytes) {
+        if (bytes <= mapped) return;
+        if (data) ::munmap(data, mapped);
+        void* map = ::mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map == MAP_FAILED) fail("Cannot mmap shared input file");
+        data = static_cast<uint8_t*>(map);
+        mapped = bytes;
+    }
+
+    const uint8_t* frame(size_t index, size_t frameBytes) {
+        const size_t needed{(index + 1) * frameBytes};
+        struct stat st{};
+        if (::fstat(fd, &st) != 0) fail("Cannot stat shared input file");
+        // Wait for the decoder to write this frame (1ms poll).
+        while (static_cast<size_t>(st.st_size) < needed) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (::fstat(fd, &st) != 0) fail("Cannot stat shared input file");
+        }
+        grow(needed);
+        return data + index * frameBytes;
+    }
+
+    ~SharedReader() {
+        if (data) ::munmap(data, mapped);
+        if (fd >= 0) ::close(fd);
+    }
+};
+
 bool readExact(int fd, std::vector<uint8_t>& data, size_t size) {
     size_t offset{0};
     while (offset < size) {
@@ -286,55 +362,105 @@ int main(int argc, char** argv) {
         uint64_t frameIndex{0};
         const auto start{std::chrono::steady_clock::now()};
 
-        while (readExact(STDIN_FILENO, input, frameBytes)) {
-            uploadFrame(*device, dld, *source, opts.width, opts.height,
-                        static_cast<uint32_t>(frameIndex % 2), input);
+        using Clock = std::chrono::steady_clock;
+        using Ms = std::chrono::duration<double, std::milli>;
+        double readMs{0}, uploadMs{0}, generateMs{0}, readbackMs{0}, writeMs{0};
+        const auto measure = [](const auto& fn, double& total) {
+            const auto t0{Clock::now()};
+            fn();
+            total += std::chrono::duration_cast<Ms>(Clock::now() - t0).count();
+        };
+
+        const bool shmMode{!opts.shmIn.empty() && !opts.shmOut.empty()};
+        std::unique_ptr<SharedReader> reader;
+        std::unique_ptr<SharedWriter> writer;
+        if (shmMode) {
+            if (opts.frameCount == 0) fail("--frame-count required with --shm-in/--shm-out");
+            reader = std::make_unique<SharedReader>(opts.shmIn);
+            writer = std::make_unique<SharedWriter>(
+                opts.shmOut, opts.frameCount * opts.multiplier * frameBytes);
+            std::cerr << "[bridge] Shared-memory frame channel enabled\n";
+        }
+
+        const auto emit = [&](const std::vector<uint8_t>& frame) {
+            if (writer) writer->write(frame);
+            else writeAll(STDOUT_FILENO, frame);
+        };
+        const auto nextFrame = [&]() -> bool {
+            if (reader) {
+                if (frameIndex >= opts.frameCount) return false;
+                const uint8_t* src{reader->frame(frameIndex, frameBytes)};
+                std::memcpy(input.data(), src, frameBytes);
+                return true;
+            }
+            return readExact(STDIN_FILENO, input, frameBytes);
+        };
+
+        auto lastEnd{Clock::now()};
+        while (nextFrame()) {
+            // Time spent in the blocking stdin read since the last iteration.
+            if (!reader)
+                readMs += std::chrono::duration_cast<Ms>(Clock::now() - lastEnd).count();
+            measure([&] {
+                uploadFrame(*device, dld, *source, opts.width, opts.height,
+                            static_cast<uint32_t>(frameIndex % 2), input);
+            }, uploadMs);
 
             for (uint32_t j = 0; j < generated; j++) {
-                // Signal the external semaphore so lsfg can start this frame.
-                const vk::SemaphoreSignalInfo signalInfo{
-                    .semaphore = *semaphore,
-                    .value = timelineValue++
-                };
-                device->signalSemaphore(signalInfo, dld);
+                measure([&] {
+                    // Signal the external semaphore so lsfg can start this frame.
+                    const vk::SemaphoreSignalInfo signalInfo{
+                        .semaphore = *semaphore,
+                        .value = timelineValue++
+                    };
+                    device->signalSemaphore(signalInfo, dld);
 
-                if (j == 0) {
-                    ctx.dispatch(generated);
-                }
-                ctx.acquire();
+                    if (j == 0) {
+                        ctx.dispatch(generated);
+                    }
+                    ctx.acquire();
 
-                // lsfg signals the next value when the frame is ready.
-                const vk::SemaphoreWaitInfo waitInfo{
-                    .semaphoreCount = 1,
-                    .pSemaphores = &*semaphore,
-                    .pValues = &timelineValue
-                };
-                const auto waitResult{
-                    device->waitSemaphores(waitInfo, UINT64_MAX, dld)
-                };
-                if (waitResult != vk::Result::eSuccess) {
-                    fail("Timeline semaphore wait failed");
-                }
-                timelineValue++;
+                    // lsfg signals the next value when the frame is ready.
+                    const vk::SemaphoreWaitInfo waitInfo{
+                        .semaphoreCount = 1,
+                        .pSemaphores = &*semaphore,
+                        .pValues = &timelineValue
+                    };
+                    const auto waitResult{
+                        device->waitSemaphores(waitInfo, UINT64_MAX, dld)
+                    };
+                    if (waitResult != vk::Result::eSuccess) {
+                        fail("Timeline semaphore wait failed");
+                    }
+                    timelineValue++;
+                }, generateMs);
 
                 if (frameIndex > 0) {
-                    readbackFrame(*device, dld, *destination,
-                                  opts.width, opts.height, output);
-                    writeAll(STDOUT_FILENO, output);
+                    measure([&] {
+                        readbackFrame(*device, dld, *destination,
+                                      opts.width, opts.height, output);
+                    }, readbackMs);
+                    measure([&] { emit(output); }, writeMs);
                 } else {
                     // No previous frame exists yet — hold the first frame so
                     // output length stays exactly N * multiplier frames.
-                    writeAll(STDOUT_FILENO, input);
+                    measure([&] { emit(input); }, writeMs);
                 }
             }
-            writeAll(STDOUT_FILENO, input);
+            measure([&] { emit(input); }, writeMs);
+            lastEnd = Clock::now();
 
             frameIndex++;
             if (frameIndex % 30 == 0) {
                 const double secs{std::chrono::duration<double>(
                     std::chrono::steady_clock::now() - start).count()};
                 std::cerr << "[bridge] " << frameIndex << " frames, "
-                          << (frameIndex / secs) << " fps\n";
+                          << (frameIndex / secs) << " fps\n"
+                          << "[timing] read " << (readMs / frameIndex) << "ms"
+                          << " | upload " << (uploadMs / frameIndex) << "ms"
+                          << " | generate " << (generateMs / frameIndex) << "ms"
+                          << " | readback " << (readbackMs / frameIndex) << "ms"
+                          << " | write " << (writeMs / frameIndex) << "ms\n";
             }
         }
 

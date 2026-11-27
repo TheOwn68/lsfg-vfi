@@ -73,6 +73,8 @@ struct RunOptions {
     audio: bool,
     vaapi: bool,
     interp_height: u32,
+    shm: bool,
+    duration: f64,
 }
 
 #[derive(Serialize)]
@@ -140,6 +142,16 @@ fn config_dll() -> Option<String> {
         }
     }
     None
+}
+
+fn shm_free() -> u64 {
+    unsafe {
+        let mut stat: libc::statfs = std::mem::zeroed();
+        if libc::statfs("/dev/shm\0".as_ptr() as *const _, &mut stat) != 0 {
+            return 0;
+        }
+        stat.f_bsize as u64 * stat.f_bavail as u64
+    }
 }
 
 fn vaapi_works(ffmpeg: &Option<String>) -> bool {
@@ -312,6 +324,25 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     };
     let scaled = interp_h != opts.height;
 
+    let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
+    let needed = frame_count * interp_w as u64 * interp_h as u64 * 4
+        * (opts.multiplier as u64 + 1) + 128 * 1024 * 1024;
+    let shm_enabled = opts.shm && shm_free() > needed;
+    let (shm_in, shm_out) = if shm_enabled {
+        let tag = format!("{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_millis());
+        (
+            format!("/dev/shm/lsfg-vfi-in-{}.raw", tag),
+            format!("/dev/shm/lsfg-vfi-out-{}.raw", tag),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    if shm_enabled {
+        Job::push(&job, format!("[bridge] shared-memory mode ({} MB reserved)", needed / 1048576));
+    }
+
     let target_fps = opts.fps * opts.multiplier as f64;
     let mut bridge_args: Vec<String> = vec![
         "--dll".into(), opts.dll.clone(),
@@ -326,6 +357,14 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         bridge_args.push("--gpu".into());
         bridge_args.push(opts.gpu.clone());
     }
+    if shm_enabled {
+        bridge_args.push("--shm-in".into());
+        bridge_args.push(shm_in.clone());
+        bridge_args.push("--shm-out".into());
+        bridge_args.push(shm_out.clone());
+        bridge_args.push("--frame-count".into());
+        bridge_args.push(frame_count.to_string());
+    }
 
     let mut decode_args: Vec<String> = vec![
         "-v".into(), "error".into(), "-i".into(), opts.input.clone(),
@@ -338,23 +377,8 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     decode_args.extend([
         "-f".into(), "rawvideo".into(),
         "-pix_fmt".into(), "rgba".into(),
-        "-".into(),
+        if shm_enabled { shm_in.clone() } else { "-".into() },
     ]);
-    let mut decode = Command::new(&opts.ffmpeg)
-        .args(&decode_args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("ffmpeg decode: {}", e))?;
-
-    let mut bridge = Command::new(&opts.bridge)
-        .args(&bridge_args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("bridge: {}", e))?;
-
     let mut encode_args: Vec<String> = vec![
         "-v".into(), "error".into(),
     ];
@@ -369,7 +393,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         "-pix_fmt".into(), "rgba".into(),
         "-s".into(), format!("{}x{}", interp_w, interp_h),
         "-r".into(), format!("{}", target_fps),
-        "-i".into(), "-".into(),
+        "-i".into(), if shm_enabled { shm_out.clone() } else { "-".into() },
     ]);
     // Audio input must be declared before output options like -vf / -map.
     if opts.audio {
@@ -402,6 +426,52 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         ]);
     }
     encode_args.extend(["-y".into(), opts.output.clone()]);
+
+    if shm_enabled {
+        let run_seq = |cmd: &str, args: &Vec<String>, prefix: &str| -> Result<(), String> {
+            let output = Command::new(cmd)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("{}: {}", prefix, e))?;
+            for line in String::from_utf8_lossy(&output.stderr).lines() {
+                if !line.trim().is_empty() {
+                    Job::push(&job, format!("{}: {}", prefix, line));
+                }
+            }
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(format!("{} exited with {}", prefix, output.status))
+            }
+        };
+        let result = (|| -> Result<(), String> {
+            run_seq(&opts.ffmpeg, &decode_args, "decode")?;
+            run_seq(&opts.bridge, &bridge_args, "bridge")?;
+            run_seq(&opts.ffmpeg, &encode_args, "encode")?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(&shm_in);
+        let _ = fs::remove_file(&shm_out);
+        return result;
+    }
+
+    let mut decode = Command::new(&opts.ffmpeg)
+        .args(&decode_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ffmpeg decode: {}", e))?;
+
+    let mut bridge = Command::new(&opts.bridge)
+        .args(&bridge_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("bridge: {}", e))?;
 
     let mut encode = Command::new(&opts.ffmpeg)
         .args(&encode_args)

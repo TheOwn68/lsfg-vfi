@@ -75,6 +75,8 @@ const server = Bun.serve({
           audio: body.audio !== false,
           vaapi: body.vaapi !== false,
           interpHeight: Number(body.interpHeight) || 0,
+          shm: body.shm === true,
+          duration: Number(body.duration) || 0,
         };
 
         if (!opts.input || !opts.output) return json({ error: "input and output required" }, 400);

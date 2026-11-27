@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statfsSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 export interface RunOptions {
   input: string;
@@ -19,6 +21,8 @@ export interface RunOptions {
   audio: boolean;
   vaapi: boolean;
   interpHeight: number; // 0 = full resolution
+  shm: boolean;
+  duration: number;
 }
 
 export function scaledSize(width: number, height: number, targetHeight: number) {
@@ -86,6 +90,27 @@ function collectStderr(proc: ChildProcess, onLine: Progress) {
   return () => {
     if (buffer.trim()) onLine(buffer);
   };
+}
+
+function shmAvailable(): number {
+  for (const dir of ["/dev/shm", tmpdir()]) {
+    try {
+      const st = statfsSync(dir);
+      return Number(st.bsize) * Number(st.bavail);
+    } catch {
+      // try next
+    }
+  }
+  return 0;
+}
+
+function shmDir(): string {
+  try {
+    statfsSync("/dev/shm");
+    return "/dev/shm";
+  } catch {
+    return tmpdir();
+  }
 }
 
 export function runPipeline(
@@ -181,6 +206,61 @@ export function runPipeline(
     "-y",
     opts.output,
   ];
+
+  // Shared-memory mode: frame bytes go through /dev/shm (mmap in the bridge)
+  // instead of two 8 MB pipe copies. Guarded by available shm space.
+  const frameCount = Math.max(1, Math.round(opts.duration * opts.fps));
+  const needed = frameCount * interp.width * interp.height * 4 * (opts.multiplier + 1)
+    + 128 * 1024 * 1024;
+  const shmEnabled = opts.shm && shmAvailable() > needed;
+  let shmIn = "";
+  let shmOut = "";
+  if (shmEnabled) {
+    const dir = shmDir();
+    const tag = `${process.pid}-${Date.now()}`;
+    shmIn = join(dir, `lsfg-vfi-in-${tag}.raw`);
+    shmOut = join(dir, `lsfg-vfi-out-${tag}.raw`);
+    onProgress(`shared-memory mode (${(needed / 1048576).toFixed(0)} MB reserved)`);
+    decodeArgs[decodeArgs.length - 1] = shmIn;
+    bridgeArgs.push("--shm-in", shmIn, "--shm-out", shmOut, "--frame-count", String(frameCount));
+    const inPos = encodeArgs.indexOf("-i");
+    encodeArgs[inPos + 1] = shmOut;
+  }
+
+  const cleanup = () => {
+    if (shmIn) { try { unlinkSync(shmIn); } catch { /* ignore */ } }
+    if (shmOut) { try { unlinkSync(shmOut); } catch { /* ignore */ } }
+  };
+
+  if (shmEnabled) {
+    return new Promise((resolve, reject) => {
+      const run = (cmd: string, args: string[], prefix: string): Promise<void> =>
+        new Promise((res, rej) => {
+          const proc = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
+          onProcess?.(proc);
+          const flush = collectStderr(proc, (line) => onProgress(`${prefix}: ${line}`));
+          proc.on("error", (e) => { flush(); rej(new Error(`${prefix}: ${e.message}`)); });
+          proc.on("close", (code) => {
+            flush();
+            if (code === 0) res();
+            else rej(new Error(`${prefix} exited with ${code}`));
+          });
+        });
+
+      void (async () => {
+        try {
+          await run(opts.ffmpeg, decodeArgs, "decode");
+          await run(opts.bridge, bridgeArgs, "bridge");
+          await run(opts.ffmpeg, encodeArgs, "encode");
+          cleanup();
+          resolve();
+        } catch (e) {
+          cleanup();
+          reject(e instanceof Error ? e : new Error(String(e)));
+        }
+      })();
+    });
+  }
 
   return new Promise((resolve, reject) => {
     const decode = spawn(opts.ffmpeg, decodeArgs, { stdio: ["ignore", "pipe", "pipe"] });
