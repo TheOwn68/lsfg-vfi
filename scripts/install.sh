@@ -209,9 +209,19 @@ fi
 if [ -z "$DLL" ]; then
 for candidate in \
   "$HOME/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll" \
-  "$HOME/.steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"; do
+  "$HOME/.steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll" \
+  "$HOME/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll" \
+  "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll" \
+  "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll" \
+  "/opt/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"; do
   [ -f "$candidate" ] && { DLL="$candidate"; break; }
 done
+fi
+
+# Last resort: look anywhere under the home directory (bounded depth).
+if [ -z "$DLL" ]; then
+  found="$(find "$HOME" -maxdepth 7 -type f -name 'lsfg-vk.dll' -print -quit 2>/dev/null || true)"
+  [ -n "$found" ] && DLL="$found"
 fi
 if [ -z "$DLL" ] && [ -f "$HOME/.config/lsfg-vk/conf.toml" ]; then
   configured="$(sed -n 's/^[[:space:]]*dll[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.config/lsfg-vk/conf.toml" | head -1)"

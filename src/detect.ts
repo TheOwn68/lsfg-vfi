@@ -81,6 +81,10 @@ export function detect(projectRoot: string): Detected {
     firstExisting([
       join(home, ".local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
       join(home, ".steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+      join(home, "Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+      join(home, ".var/app/com.valvesoftware.Steam/data/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+      join(home, ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+      "/opt/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll",
       "/opt/Lossless Scaling/lsfg-vk.dll",
     ]);
 

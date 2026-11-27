@@ -173,6 +173,10 @@ fn detect(app: tauri::AppHandle) -> Detected {
         [
             home().join(".local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
             home().join(".steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+            home().join("Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+            home().join(".var/app/com.valvesoftware.Steam/data/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+            home().join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+            PathBuf::from("/opt/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
             PathBuf::from("/opt/Lossless Scaling/lsfg-vk.dll"),
         ]
         .into_iter()
