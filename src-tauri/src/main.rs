@@ -141,6 +141,30 @@ fn config_dll() -> Option<String> {
     None
 }
 
+fn vaapi_works(ffmpeg: &Option<String>) -> bool {
+    let Some(ffmpeg) = ffmpeg else { return false };
+    let Ok(entries) = fs::read_dir("/dev/dri") else { return false };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("renderD") {
+            continue;
+        }
+        let device = format!("vaapi=va:{}", entry.path().display());
+        let result = Command::new(ffmpeg)
+            .args(["-v", "error", "-init_hw_device", &device, "-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        if let Ok(output) = result {
+            if output.status.success() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn find_lsfg_source() -> Option<String> {
     if let Ok(src) = env::var("LSFG_SRC") {
         if exists(&src) {
@@ -211,15 +235,7 @@ fn detect(app: tauri::AppHandle) -> Detected {
         ffmpeg: which("ffmpeg"),
         ffprobe: which("ffprobe"),
         gpu: env::var("LSFG_GPU").unwrap_or_default(),
-        vaapi: fs::read_dir("/dev/dri")
-            .map(|entries| {
-                entries.flatten().any(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .starts_with("renderD")
-                })
-            })
-            .unwrap_or(false),
+        vaapi: vaapi_works(&which("ffmpeg")),
     };
     debug_log(&format!(
         "detect: dll={:?} bridge={:?} ffmpeg={:?}",

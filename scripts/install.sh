@@ -218,10 +218,15 @@ for candidate in \
 done
 fi
 
-# Last resort: look anywhere under the home directory (bounded depth).
+# Last resort: look anywhere in likely roots (bounded depth).
 if [ -z "$DLL" ]; then
-  found="$(find "$HOME" -maxdepth 7 -type f -name 'lsfg-vk.dll' -print -quit 2>/dev/null || true)"
+  found="$(find "$HOME" /opt /usr/local /games /srv -maxdepth 7 -type f -name 'lsfg-vk.dll' -print -quit 2>/dev/null || true)"
   [ -n "$found" ] && DLL="$found"
+fi
+# Detect the v1 DLL so the error can be specific.
+V1_DLL=""
+if [ -z "$DLL" ]; then
+  V1_DLL="$(find "$HOME" -maxdepth 7 -type f -name 'Lossless.dll' -print -quit 2>/dev/null || true)"
 fi
 if [ -z "$DLL" ] && [ -f "$HOME/.config/lsfg-vk/conf.toml" ]; then
   configured="$(sed -n 's/^[[:space:]]*dll[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.config/lsfg-vk/conf.toml" | head -1)"

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +52,27 @@ function configDll(): string | null {
   return null;
 }
 
+function vaapiWorks(ffmpeg: string | null): boolean {
+  if (!ffmpeg) return false;
+  let nodes: string[] = [];
+  try {
+    nodes = readdirSync("/dev/dri")
+      .filter((n) => n.startsWith("renderD"))
+      .map((n) => `/dev/dri/${n}`);
+  } catch {
+    return false;
+  }
+  for (const node of nodes) {
+    const result = spawnSync(
+      ffmpeg,
+      ["-v", "error", "-init_hw_device", `vaapi=va:${node}`, "-f", "null", "-"],
+      { input: "", timeout: 3000, stdio: ["pipe", "ignore", "ignore"] }
+    );
+    if (result.status === 0) return true;
+  }
+  return false;
+}
+
 function findLsfgSource(): string | null {
   if (process.env.LSFG_SRC && existsSync(process.env.LSFG_SRC)) {
     return process.env.LSFG_SRC;
@@ -97,12 +119,6 @@ export function detect(projectRoot: string): Detected {
     ffmpeg: which("ffmpeg"),
     ffprobe: which("ffprobe"),
     gpu: process.env.LSFG_GPU ?? "",
-    vaapi: (() => {
-      try {
-        return readdirSync("/dev/dri").some((n) => n.startsWith("renderD"));
-      } catch {
-        return false;
-      }
-    })(),
+    vaapi: vaapiWorks(which("ffmpeg")),
   };
 }
