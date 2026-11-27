@@ -287,10 +287,23 @@ struct SharedReader {
         const size_t needed{(index + 1) * frameBytes};
         struct stat st{};
         if (::fstat(fd, &st) != 0) fail("Cannot stat shared input file");
-        // Wait for the decoder to write this frame (1ms poll).
+        // Wait for the decoder to write this frame (1ms poll). If the decoder
+        // produced fewer frames than expected, give up instead of hanging.
+        auto lastChange{std::chrono::steady_clock::now()};
+        size_t lastSize{static_cast<size_t>(st.st_size)};
         while (static_cast<size_t>(st.st_size) < needed) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (::fstat(fd, &st) != 0) fail("Cannot stat shared input file");
+            const size_t nowSize{static_cast<size_t>(st.st_size)};
+            if (nowSize != lastSize) {
+                lastSize = nowSize;
+                lastChange = std::chrono::steady_clock::now();
+            } else if (std::chrono::steady_clock::now() - lastChange >
+                       std::chrono::seconds(10)) {
+                fail("Decoder stopped before writing all frames (expected "
+                     + std::to_string(index + 1) + ", got "
+                     + std::to_string(nowSize / frameBytes) + ")");
+            }
         }
         grow(needed);
         return data + index * frameBytes;
@@ -371,20 +384,16 @@ int main(int argc, char** argv) {
             total += std::chrono::duration_cast<Ms>(Clock::now() - t0).count();
         };
 
-        const bool shmMode{!opts.shmIn.empty() && !opts.shmOut.empty()};
+        const bool shmMode{!opts.shmIn.empty()};
         std::unique_ptr<SharedReader> reader;
-        std::unique_ptr<SharedWriter> writer;
         if (shmMode) {
-            if (opts.frameCount == 0) fail("--frame-count required with --shm-in/--shm-out");
+            if (opts.frameCount == 0) fail("--frame-count required with --shm-in");
             reader = std::make_unique<SharedReader>(opts.shmIn);
-            writer = std::make_unique<SharedWriter>(
-                opts.shmOut, opts.frameCount * opts.multiplier * frameBytes);
-            std::cerr << "[bridge] Shared-memory frame channel enabled\n";
+            std::cerr << "[bridge] Shared-memory input enabled (output streams)\n";
         }
 
         const auto emit = [&](const std::vector<uint8_t>& frame) {
-            if (writer) writer->write(frame);
-            else writeAll(STDOUT_FILENO, frame);
+            writeAll(STDOUT_FILENO, frame);
         };
         const auto nextFrame = [&]() -> bool {
             if (reader) {

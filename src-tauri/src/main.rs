@@ -325,22 +325,21 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     let scaled = interp_h != opts.height;
 
     let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
-    let needed = frame_count * interp_w as u64 * interp_h as u64 * 4
-        * (opts.multiplier as u64 + 1) + 128 * 1024 * 1024;
-    let shm_enabled = opts.shm && shm_free() > needed;
-    let (shm_in, shm_out) = if shm_enabled {
+    let input_bytes = frame_count * interp_w as u64 * interp_h as u64 * 4;
+    let needed = input_bytes + 128 * 1024 * 1024;
+    let free = shm_free();
+    let shm_enabled = opts.shm && free > needed.saturating_mul(2);
+    let shm_in = if shm_enabled {
         let tag = format!("{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis());
-        (
-            format!("/dev/shm/lsfg-vfi-in-{}.raw", tag),
-            format!("/dev/shm/lsfg-vfi-out-{}.raw", tag),
-        )
+        format!("/dev/shm/lsfg-vfi-in-{}.raw", tag)
     } else {
-        (String::new(), String::new())
+        String::new()
     };
     if shm_enabled {
-        Job::push(&job, format!("[bridge] shared-memory mode ({} MB reserved)", needed / 1048576));
+        Job::push(&job, format!("[bridge] shared-memory input ({} MB, {} MB free)",
+            input_bytes / 1048576, free / 1048576));
     }
 
     let target_fps = opts.fps * opts.multiplier as f64;
@@ -360,8 +359,6 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     if shm_enabled {
         bridge_args.push("--shm-in".into());
         bridge_args.push(shm_in.clone());
-        bridge_args.push("--shm-out".into());
-        bridge_args.push(shm_out.clone());
         bridge_args.push("--frame-count".into());
         bridge_args.push(frame_count.to_string());
     }
@@ -393,7 +390,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         "-pix_fmt".into(), "rgba".into(),
         "-s".into(), format!("{}x{}", interp_w, interp_h),
         "-r".into(), format!("{}", target_fps),
-        "-i".into(), if shm_enabled { shm_out.clone() } else { "-".into() },
+        "-i".into(), "-".into(),
     ]);
     // Audio input must be declared before output options like -vf / -map.
     if opts.audio {
@@ -448,13 +445,40 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
             }
         };
         let result = (|| -> Result<(), String> {
+            // Decode fully into shared memory (bounded, ~2 GB at 1080p).
             run_seq(&opts.ffmpeg, &decode_args, "decode")?;
-            run_seq(&opts.bridge, &bridge_args, "bridge")?;
-            run_seq(&opts.ffmpeg, &encode_args, "encode")?;
+
+            // Bridge reads the shared file and streams output to the encoder.
+            let mut bridge = Command::new(&opts.bridge)
+                .args(&bridge_args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("bridge: {}", e))?;
+            let mut encode = Command::new(&opts.ffmpeg)
+                .args(&encode_args)
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("encode: {}", e))?;
+            let mut bout = bridge.stdout.take().unwrap();
+            let mut ein = encode.stdin.take().unwrap();
+            let pipe = thread::spawn(move || {
+                let _ = io::copy(&mut bout, &mut ein);
+            });
+            let bstatus = bridge.wait().map_err(|e| e.to_string())?;
+            let estatus = encode.wait().map_err(|e| e.to_string())?;
+            let _ = pipe.join();
+            if !bstatus.success() {
+                return Err(format!("bridge exited with {}", bstatus));
+            }
+            if !estatus.success() {
+                return Err(format!("encode exited with {}", estatus));
+            }
             Ok(())
         })();
         let _ = fs::remove_file(&shm_in);
-        let _ = fs::remove_file(&shm_out);
         return result;
     }
 
