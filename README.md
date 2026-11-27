@@ -42,6 +42,14 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 
 **Fedora / RHEL / CentOS**
 
+`ffmpeg` lives in RPM Fusion on Fedora. Enable it first:
+
+```bash
+sudo dnf install -y "https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+```
+
+Then:
+
 ```bash
 sudo dnf install -y gcc-c++ pkgconf-pkg-config git ffmpeg \
   vulkan-loader-devel vulkan-headers webkit2gtk4.1-devel curl

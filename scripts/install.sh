@@ -10,12 +10,29 @@
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/lsfg-vfi"
-LSFG_DIR="$CACHE/lsfg-vk"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUN="$HOME/.bun/bin/bun"
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
+
+# The script is also shipped standalone as a release asset. In that case
+# there is no package.json beside it, so fetch the repo first.
+if [ ! -f "$ROOT/package.json" ]; then
+  REPO_DIR="$CACHE/lsfg-vfi"
+  if [ "$CHECK_ONLY" = 1 ]; then
+    echo "Standalone installer detected; full run will fetch source into $REPO_DIR"
+  else
+    if [ ! -f "$REPO_DIR/package.json" ]; then
+      mkdir -p "$CACHE"
+      echo "Standalone installer: fetching lsfg-vfi source into $REPO_DIR"
+      git clone --depth 1 https://github.com/TheOwn68/lsfg-vfi.git "$REPO_DIR"
+    fi
+  fi
+  ROOT="$REPO_DIR"
+fi
+
+LSFG_DIR="$CACHE/lsfg-vk"
 
 ok()   { printf '  \033[32mOK\033[0m   %s\n' "$1"; }
 miss() { printf '  \033[31mMISS\033[0m %s\n' "$1"; }
