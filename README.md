@@ -2,7 +2,7 @@
 
 Fast video frame interpolation using your own lsfg-vk engine. Decode video → generate frames with lsfg → encode with VA-API. No neural network, no minutes-long waits for short clips.
 
-A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript (Bun); a small C++ bridge talks to lsfg-vk's pipeline API — the only part that must be C++, since that API has no C ABI.
+A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript (Bun); a small C++ bridge talks to lsfg-vk's pipeline API: the only part that must be C++, since that API has no C ABI.
 
 **Nothing from lsfg-vk is bundled.** You supply:
 
@@ -43,7 +43,7 @@ This builds the bridge, stages it into the Tauri bundle, and produces an AppImag
 src-tauri/target/release/bundle/appimage/lsfg-vfi_<version>_amd64.AppImage
 ```
 
-The AppImage bundles the bridge and opens as a normal desktop window — no browser or server at runtime. The GUI auto-detects the DLL, ffmpeg, and ffprobe; pick a video, an output folder, and hit Generate.
+The AppImage bundles the bridge and opens as a normal desktop window: no browser or server at runtime. The GUI auto-detects the DLL, ffmpeg, and ffprobe; pick a video, an output folder, and hit Generate.
 
 For development you can also run the local web GUI:
 
@@ -55,8 +55,8 @@ bun src/server.ts    # http://127.0.0.1:31340
 
 - **Multiplier**: 2×–8× generated frames per source frame
 - **Flow scale**: 0.25–1.0 (0.5 is a good default)
-- **Performance mode**: ON — on Intel iGPUs it is the difference between ~4 fps and ~100 fps
-- **FP16**: OFF — crashes on Intel UHD 620
+- **Performance mode**: ON: on Intel iGPUs it is the difference between ~4 fps and ~100 fps
+- **FP16**: OFF: crashes on Intel UHD 620
 - The GUI previews the exact output fps from the probed source before you start
 
 ## CLI usage
@@ -72,4 +72,4 @@ ffmpeg -i input.mp4 -f rawvideo -pix_fmt rgba - \
 
 ## License
 
-Your code here is MIT. lsfg-vk itself is **CC-BY-NC-ND-4.0** — non-commercial, no derivatives. This tool contains none of its DLL, libraries, or source; users supply their own at build/run time. Third-party Vulkan headers are MIT/Apache-2.0 (see `THIRD_PARTY.md`).
+Your code here is MIT. lsfg-vk itself is **CC-BY-NC-ND-4.0**: non-commercial, no derivatives. This tool contains none of its DLL, libraries, or source; users supply their own at build/run time. Third-party Vulkan headers are MIT/Apache-2.0 (see `THIRD_PARTY.md`).
