@@ -364,7 +364,9 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     }
 
     let mut decode_args: Vec<String> = vec![
-        "-v".into(), "error".into(), "-i".into(), opts.input.clone(),
+        "-v".into(), "error".into(),
+        "-progress".into(), "pipe:2".into(), "-nostats".into(),
+        "-i".into(), opts.input.clone(),
     ];
     if scaled {
         decode_args.extend([
@@ -378,6 +380,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     ]);
     let mut encode_args: Vec<String> = vec![
         "-v".into(), "error".into(),
+        "-progress".into(), "pipe:2".into(), "-nostats".into(),
     ];
     if opts.vaapi {
         encode_args.extend([
@@ -425,30 +428,17 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     encode_args.extend(["-y".into(), opts.output.clone()]);
 
     if shm_enabled {
-        let run_seq = |cmd: &str, args: &Vec<String>, prefix: &str| -> Result<(), String> {
-            let output = Command::new(cmd)
-                .args(args)
+        // Decode, bridge and encode all run concurrently on separate cores.
+        // Decode fills the shared file while the bridge maps frames as they
+        // arrive and the encoder consumes the bridge's streamed output.
+        let result = (|| -> Result<(), String> {
+            let mut decode = Command::new(&opts.ffmpeg)
+                .args(&decode_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
-                .output()
-                .map_err(|e| format!("{}: {}", prefix, e))?;
-            for line in String::from_utf8_lossy(&output.stderr).lines() {
-                if !line.trim().is_empty() {
-                    Job::push(&job, format!("{}: {}", prefix, line));
-                }
-            }
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(format!("{} exited with {}", prefix, output.status))
-            }
-        };
-        let result = (|| -> Result<(), String> {
-            // Decode fully into shared memory (bounded, ~2 GB at 1080p).
-            run_seq(&opts.ffmpeg, &decode_args, "decode")?;
-
-            // Bridge reads the shared file and streams output to the encoder.
+                .spawn()
+                .map_err(|e| format!("decode: {}", e))?;
             let mut bridge = Command::new(&opts.bridge)
                 .args(&bridge_args)
                 .stdin(Stdio::null())
@@ -462,14 +452,23 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("encode: {}", e))?;
+
+            read_stderr(&mut decode, job.clone(), "decode");
+            read_stderr(&mut bridge, job.clone(), "bridge");
+            read_stderr(&mut encode, job.clone(), "encode");
+
             let mut bout = bridge.stdout.take().unwrap();
             let mut ein = encode.stdin.take().unwrap();
             let pipe = thread::spawn(move || {
                 let _ = io::copy(&mut bout, &mut ein);
             });
+            let dstatus = decode.wait().map_err(|e| e.to_string())?;
             let bstatus = bridge.wait().map_err(|e| e.to_string())?;
             let estatus = encode.wait().map_err(|e| e.to_string())?;
             let _ = pipe.join();
+            if !dstatus.success() {
+                return Err(format!("decode exited with {}", dstatus));
+            }
             if !bstatus.success() {
                 return Err(format!("bridge exited with {}", bstatus));
             }
