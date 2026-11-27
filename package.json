@@ -1,0 +1,17 @@
+{
+  "name": "lsfg-vfi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/server.ts",
+    "build": "make",
+    "check": "make check"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2"
+  }
+}

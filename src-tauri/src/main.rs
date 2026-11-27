@@ -1,0 +1,481 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use tauri::{Manager, State};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Job {
+    running: bool,
+    lines: Vec<String>,
+    error: Option<String>,
+    done: bool,
+}
+
+impl Job {
+    fn new() -> Self {
+        Self { running: true, lines: Vec::new(), error: None, done: false }
+    }
+    fn push(job: &Arc<Mutex<Self>>, text: String) {
+        if let Ok(mut job) = job.lock() {
+            job.lines.push(text);
+            if job.lines.len() > 300 {
+                job.lines.remove(0);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct AppState {
+    jobs: Mutex<HashMap<String, Arc<Mutex<Job>>>>,
+    children: Mutex<HashMap<String, Vec<Arc<Mutex<Child>>>>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Detected {
+    dll: Option<String>,
+    dll_source: Option<String>,
+    lsfg_src: Option<String>,
+    bridge: Option<String>,
+    ffmpeg: Option<String>,
+    ffprobe: Option<String>,
+    gpu: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunOptions {
+    input: String,
+    output: String,
+    dll: String,
+    bridge: String,
+    ffmpeg: String,
+    width: u32,
+    height: u32,
+    fps: f64,
+    multiplier: u32,
+    flow: f64,
+    performance: bool,
+    fp16: bool,
+    gpu: String,
+    audio: bool,
+}
+
+#[derive(Serialize)]
+struct VideoInfo {
+    width: u32,
+    height: u32,
+    fps: f64,
+    duration: f64,
+}
+
+fn debug_log(line: &str) {
+    if let Some(home) = env::var_os("HOME") {
+        let path = PathBuf::from(home).join(".lsfg-vfi.log");
+        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{}", line);
+        }
+    }
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/".into()))
+}
+
+fn exists(path: &str) -> bool {
+    Path::new(path).exists()
+}
+
+fn which(name: &str) -> Option<String> {
+    let path = env::var("PATH").unwrap_or_default();
+    for dir in path.split(':') {
+        let candidate = Path::new(dir).join(name);
+        if candidate.exists() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn config_dll() -> Option<String> {
+    for file in [
+        home().join(".config/lsfg-vk/conf.toml"),
+        home().join(".config.bak/lsfg-vk/conf.toml"),
+    ] {
+        let Ok(text) = fs::read_to_string(file) else { continue };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with("dll") {
+                if let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) {
+                    if b > a {
+                        let candidate = &line[a + 1..b];
+                        if exists(candidate) {
+                            return Some(candidate.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_lsfg_source() -> Option<String> {
+    if let Ok(src) = env::var("LSFG_SRC") {
+        if exists(&src) {
+            return Some(src);
+        }
+    }
+    let mut candidates = vec![home().join("lsfg-vk/src"), home().join("lsfg-vk")];
+    if let Ok(entries) = fs::read_dir(home()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("lsfg-vk") {
+                let base = entry.path();
+                for sub in ["src-debug/lsfg-vk", "src", "."] {
+                    let candidate = base.join(sub);
+                    if candidate.join("lsfg-vk-pipeline").exists() {
+                        candidates.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn detect(app: tauri::AppHandle) -> Detected {
+    let from_config = config_dll();
+    let dll = from_config.clone().or_else(|| {
+        [
+            home().join(".local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+            home().join(".steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+            PathBuf::from("/opt/Lossless Scaling/lsfg-vk.dll"),
+        ]
+        .into_iter()
+        .find(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned())
+    });
+
+    let bundled = app
+        .path()
+        .resource_dir()
+        .ok()
+        .and_then(|p| {
+            p.join("binaries/bridge")
+                .exists()
+                .then(|| p.join("binaries/bridge"))
+                .or_else(|| p.join("bridge").exists().then(|| p.join("bridge")))
+        })
+        .map(|p| p.to_string_lossy().into_owned());
+
+    let bridge = bundled.or_else(|| {
+        let local = env::current_dir().ok()?.join("build/bridge");
+        local.exists().then(|| local.to_string_lossy().into_owned())
+    });
+
+    let result = Detected {
+        dll: dll.clone(),
+        dll_source: from_config.map(|_| "lsfg-vk config".to_string()).or_else(|| Some("known Steam path".to_string())),
+        lsfg_src: find_lsfg_source(),
+        bridge: bridge.clone(),
+        ffmpeg: which("ffmpeg"),
+        ffprobe: which("ffprobe"),
+        gpu: env::var("LSFG_GPU").unwrap_or_default(),
+    };
+    debug_log(&format!(
+        "detect: dll={:?} bridge={:?} ffmpeg={:?}",
+        result.dll, result.bridge, result.ffmpeg
+    ));
+    result
+}
+
+#[tauri::command]
+fn probe(path: String, ffprobe: Option<String>) -> Result<VideoInfo, String> {
+    let output = Command::new(ffprobe.unwrap_or_else(|| "ffprobe".into()))
+        .args([
+            "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,r_frame_rate:format=duration",
+            "-of", "json", &path,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let stream = &json["streams"][0];
+    let width = stream["width"].as_u64().unwrap_or(0) as u32;
+    let height = stream["height"].as_u64().unwrap_or(0) as u32;
+    let rate = stream["r_frame_rate"].as_str().unwrap_or("30/1");
+    let fps = if let Some((a, b)) = rate.split_once('/') {
+        let num: f64 = a.parse().unwrap_or(30.0);
+        let den: f64 = b.parse().unwrap_or(1.0);
+        if den > 0.0 { num / den } else { 30.0 }
+    } else {
+        30.0
+    };
+    let duration = json["format"]["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    Ok(VideoInfo { width, height, fps, duration })
+}
+
+fn read_stderr(child: &mut Child, job: Arc<Mutex<Job>>, prefix: &str) {
+    if let Some(stderr) = child.stderr.take() {
+        let prefix = prefix.to_string();
+        thread::spawn(move || {
+            let reader = io::BufReader::new(stderr);
+            for line in reader.lines().flatten() {
+                if !line.trim().is_empty() {
+                    Job::push(&job, format!("{}: {}", prefix, line));
+                }
+            }
+        });
+    }
+}
+
+fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &str) -> Result<(), String> {
+    for (name, path) in [
+        ("input", opts.input.as_str()),
+        ("DLL", opts.dll.as_str()),
+        ("bridge", opts.bridge.as_str()),
+    ] {
+        if !exists(path) {
+            return Err(format!("{} not found: {}", name, path));
+        }
+    }
+
+    let target_fps = opts.fps * opts.multiplier as f64;
+    let mut bridge_args: Vec<String> = vec![
+        "--dll".into(), opts.dll.clone(),
+        "--width".into(), opts.width.to_string(),
+        "--height".into(), opts.height.to_string(),
+        "--flow".into(), opts.flow.to_string(),
+        "--multiplier".into(), opts.multiplier.to_string(),
+        if opts.performance { "--performance".into() } else { "--no-performance".into() },
+        if opts.fp16 { "--fp16".into() } else { "--no-fp16".into() },
+    ];
+    if !opts.gpu.is_empty() {
+        bridge_args.push("--gpu".into());
+        bridge_args.push(opts.gpu.clone());
+    }
+
+    let mut decode = Command::new(&opts.ffmpeg)
+        .args(["-v", "error", "-i", &opts.input, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ffmpeg decode: {}", e))?;
+
+    let mut bridge = Command::new(&opts.bridge)
+        .args(&bridge_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("bridge: {}", e))?;
+
+    let mut encode_args: Vec<String> = vec![
+        "-v".into(), "error".into(),
+        "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
+        "-filter_hw_device".into(), "va".into(),
+        "-f".into(), "rawvideo".into(),
+        "-pix_fmt".into(), "rgba".into(),
+        "-s".into(), format!("{}x{}", opts.width, opts.height),
+        "-r".into(), format!("{}", target_fps),
+        "-i".into(), "-".into(),
+    ];
+    // Audio input must be declared before output options like -vf / -map.
+    if opts.audio {
+        encode_args.extend(["-i".into(), opts.input.clone()]);
+    }
+    encode_args.extend([
+        "-vf".into(), "format=nv12,hwupload".into(),
+        "-c:v".into(), "h264_vaapi".into(),
+        "-qp".into(), "20".into(),
+    ]);
+    if opts.audio {
+        encode_args.extend([
+            "-map".into(), "0:v:0".into(),
+            "-map".into(), "1:a:0?".into(),
+            "-c:a".into(), "copy".into(),
+        ]);
+    }
+    encode_args.extend(["-y".into(), opts.output.clone()]);
+
+    let mut encode = Command::new(&opts.ffmpeg)
+        .args(&encode_args)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ffmpeg encode: {}", e))?;
+
+    // Pipe decode stdout -> bridge stdin
+    let mut dout = decode.stdout.take().unwrap();
+    let mut bin = bridge.stdin.take().unwrap();
+    let pipe1 = thread::spawn(move || {
+        let _ = io::copy(&mut dout, &mut bin);
+    });
+
+    // Pipe bridge stdout -> encode stdin
+    let mut bout = bridge.stdout.take().unwrap();
+    let mut ein = encode.stdin.take().unwrap();
+    let pipe2 = thread::spawn(move || {
+        let _ = io::copy(&mut bout, &mut ein);
+    });
+
+    read_stderr(&mut decode, job.clone(), "decode");
+    let _ = decode.stderr.take();
+    read_stderr(&mut bridge, job.clone(), "bridge");
+    let _ = bridge.stderr.take();
+    read_stderr(&mut encode, job.clone(), "encode");
+    let _ = encode.stderr.take();
+
+    // Wrap children so Stop can kill them while this thread waits on encode.
+    let decode = Arc::new(Mutex::new(decode));
+    let bridge = Arc::new(Mutex::new(bridge));
+    let encode = Arc::new(Mutex::new(encode));
+    if let Ok(mut map) = state.children.lock() {
+        map.insert(
+            id.to_string(),
+            vec![decode.clone(), bridge.clone(), encode.clone()],
+        );
+    }
+
+    let status = {
+        let mut enc = encode.lock().map_err(|e| e.to_string())?;
+        enc.wait().map_err(|e| e.to_string())?
+    };
+    let _ = pipe1.join();
+    let _ = pipe2.join();
+    let _ = state.children.lock().map(|mut m| m.remove(id));
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("ffmpeg encode exited with status {}", status))
+    }
+}
+
+static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
+
+#[tauri::command]
+fn run(opts: RunOptions, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    debug_log(&format!(
+        "run: input={} output={} dll={} bridge={} ffmpeg={} {}x{} x{} flow={}",
+        opts.input, opts.output, opts.dll, opts.bridge, opts.ffmpeg,
+        opts.width, opts.height, opts.multiplier, opts.flow
+    ));
+    let id = format!("job-{}", NEXT_JOB.fetch_add(1, Ordering::SeqCst) + 1);
+    let job = Arc::new(Mutex::new(Job::new()));
+    if let Ok(mut jobs) = state.jobs.lock() {
+        jobs.insert(id.clone(), job.clone());
+    }
+    let job2 = job.clone();
+    let state = Arc::clone(&state);
+    let id2 = id.clone();
+    thread::spawn(move || {
+        match run_pipeline(opts, job2.clone(), &state, &id2) {
+            Ok(()) => {
+                Job::push(&job2, "[bridge] Done".into());
+                if let Ok(mut j) = job2.lock() { j.running = false; j.done = true; }
+            }
+            Err(e) => {
+                Job::push(&job2, format!("ERROR: {}", e));
+                if let Ok(mut j) = job2.lock() { j.running = false; j.error = Some(e); }
+            }
+        }
+    });
+    Ok(id)
+}
+
+#[tauri::command]
+fn status(job: String, state: State<'_, Arc<AppState>>) -> Result<Job, String> {
+    let jobs = state.jobs.lock().map_err(|e| e.to_string())?;
+    let Some(arc) = jobs.get(&job) else {
+        debug_log(&format!("status: unknown job {}", job));
+        return Err(format!("unknown job: {}", job));
+    };
+    let j = arc.lock().map_err(|e| e.to_string())?;
+    debug_log(&format!("status: {} lines={} running={}", job, j.lines.len(), j.running));
+    Ok(j.clone())
+}
+
+#[tauri::command]
+fn stop(job: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    debug_log(&format!("stop: {}", job));
+    let children = state
+        .children
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&job)
+        .ok_or("unknown or finished job")?;
+    for child in children {
+        if let Ok(mut c) = child.lock() {
+            let _ = c.kill();
+        }
+    }
+    if let Ok(jobs) = state.jobs.lock() {
+        if let Some(j) = jobs.get(&job) {
+            if let Ok(mut job) = j.lock() {
+                job.running = false;
+                job.error = Some("Stopped by user".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn pick() -> Option<String> {
+    let output = Command::new("zenity")
+        .args(["--file-selection", "--title=Select video"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
+}
+
+#[tauri::command]
+fn pick_folder() -> Option<String> {
+    let output = Command::new("zenity")
+        .args(["--file-selection", "--directory", "--title=Select output folder"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
+}
+
+#[tauri::command]
+fn open(path: String) {
+    let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Arc::new(AppState::default()))
+        .invoke_handler(tauri::generate_handler![detect, probe, run, status, stop, pick, pick_folder, open])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -1,0 +1,17 @@
+# Build artifacts
+build/
+dist/
+src-tauri/target/
+src-tauri/binaries/
+
+# Third-party binaries — users supply their own
+*.dll
+*.a
+*.so
+*.dylib
+*.mp4
+*.rgba
+*.log
+
+# JS deps
+node_modules/
