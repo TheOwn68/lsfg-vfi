@@ -144,4 +144,6 @@ ffmpeg -i input.mp4 -f rawvideo -pix_fmt rgba - \
 
 ## License
 
-Your code here is MIT. lsfg-vk itself is **CC-BY-NC-ND-4.0**: non-commercial, no derivatives. This tool contains none of its DLL, libraries, or source; users supply their own at build/run time. Third-party Vulkan headers are MIT/Apache-2.0 (see `THIRD_PARTY.md`).
+Your code here is MIT. lsfg-vk itself is **CC-BY-NC-ND-4.0**: non-commercial, no derivatives.
+
+**LSFG-VK is not included.** Users must independently obtain and provide their own compatible LSFG-VK DLL. LSFG-VFI does not distribute LSFG-VK or claim ownership of it. This tool contains none of its DLL, libraries, or source; users supply their own at build/run time. Third-party Vulkan headers are MIT/Apache-2.0 (see `THIRD_PARTY.md`).
