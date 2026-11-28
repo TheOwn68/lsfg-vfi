@@ -77,6 +77,7 @@ const server = Bun.serve({
           interpHeight: Number(body.interpHeight) || 0,
           shm: body.shm === true,
           duration: Number(body.duration) || 0,
+          sequential: body.sequential === true,
         };
 
         if (!opts.input || !opts.output) return json({ error: "input and output required" }, 400);

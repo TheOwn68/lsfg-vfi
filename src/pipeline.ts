@@ -23,6 +23,7 @@ export interface RunOptions {
   interpHeight: number; // 0 = full resolution
   shm: boolean;
   duration: number;
+  sequential: boolean;
 }
 
 export function scaledSize(width: number, height: number, targetHeight: number) {
@@ -123,13 +124,16 @@ function cleanStaleShm() {
   }
 }
 
-function shmDir(): string {
-  try {
-    statfsSync("/dev/shm");
-    return "/dev/shm";
-  } catch {
-    return tmpdir();
+function shmDir(preferDisk = false): string {
+  if (!preferDisk) {
+    try {
+      statfsSync("/dev/shm");
+      return "/dev/shm";
+    } catch {
+      // fall through
+    }
   }
+  return tmpdir();
 }
 
 export function runPipeline(
@@ -250,15 +254,19 @@ export function runPipeline(
   // needed. The old 1.5x margin pushed medium-length clips to the slow path.
   const fullShm = opts.shm && outputBytes < eightGiB
     && free > (inputBytes + outputBytes) * 1.1;
+  // Sequential mode: decode all → generate all → encode all. Uses shared
+  // memory when it fits, otherwise falls back to ordinary temp files.
+  const sequentialFull = opts.sequential;
   // Middle path: shared input, streamed output.
   const inputShm = opts.shm && !fullShm && free > inputBytes * 2;
   let shmIn = "";
   let shmOut = "";
-  if (fullShm || inputShm) {
-    const dir = shmDir();
+  if (fullShm || inputShm || sequentialFull) {
+    const dir = shmDir(sequentialFull && free <= (inputBytes + outputBytes) * 1.1);
     const tag = `${process.pid}-${Date.now()}`;
     const candidateIn = join(dir, `lsfg-vfi-in-${tag}.raw`);
-    const candidateOut = fullShm ? join(dir, `lsfg-vfi-out-${tag}.raw`) : "";
+    const useTwoFiles = fullShm || sequentialFull;
+    const candidateOut = useTwoFiles ? join(dir, `lsfg-vfi-out-${tag}.raw`) : "";
     let allocated = false;
     try {
       // Pre-allocate so a quota/tmpfs limit fails here, not midway through
@@ -266,7 +274,7 @@ export function runPipeline(
       const fdIn = openSync(candidateIn, "w");
       truncateSync(fdIn, inputBytes);
       closeSync(fdIn);
-      if (candidateOut) {
+      if (useTwoFiles) {
         const fdOut = openSync(candidateOut, "w");
         truncateSync(fdOut, outputBytes);
         closeSync(fdOut);
@@ -280,11 +288,12 @@ export function runPipeline(
     if (allocated) {
       shmIn = candidateIn;
       shmOut = candidateOut;
-      onProgress(`shared memory: ${fullShm ? "input+output" : "input"} ` +
+      onProgress(`${sequentialFull ? "sequential (decode all → generate all → encode all)" : "shared memory"}: ` +
+        `${useTwoFiles ? "input+output" : "input"} ` +
         `(${(inputBytes / 1048576).toFixed(0)} MB in, ${(free / 1048576).toFixed(0)} MB free)`);
       decodeArgs[decodeArgs.length - 1] = shmIn;
       bridgeArgs.push("--shm-in", shmIn, "--frame-count", String(frameCount));
-      if (fullShm) bridgeArgs.push("--shm-out", shmOut);
+      if (useTwoFiles) bridgeArgs.push("--shm-out", shmOut);
     } else {
       onProgress("shared memory allocation failed — using pipes");
     }

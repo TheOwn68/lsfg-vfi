@@ -75,6 +75,7 @@ struct RunOptions {
     interp_height: u32,
     shm: bool,
     duration: f64,
+    sequential: bool,
 }
 
 #[derive(Serialize)]
@@ -366,17 +367,25 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     let free = shm_free();
     let eight_gib = 8u64 * 1024 * 1024 * 1024;
     // Pre-allocation catches real quota failures, so a small margin is enough.
-    let full_shm = opts.shm && output_bytes < eight_gib
-        && free > (input_bytes + output_bytes).saturating_mul(11) / 10;
+    let full_shm = opts.sequential || (opts.shm && output_bytes < eight_gib
+        && free > (input_bytes + output_bytes).saturating_mul(11) / 10);
     let input_shm = opts.shm && !full_shm && free > input_bytes.saturating_mul(2);
     let (mut shm_in, mut shm_out) = (String::new(), String::new());
     if full_shm || input_shm {
         let tag = format!("{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis());
-        let candidate_in = format!("/dev/shm/lsfg-vfi-in-{}.raw", tag);
+        // Use /dev/shm when it fits, otherwise ordinary temp files.
+        let dir = if free > (input_bytes + output_bytes).saturating_mul(11) / 10 {
+            PathBuf::from("/dev/shm")
+        } else {
+            env::temp_dir()
+        };
+        let candidate_in = dir.join(format!("lsfg-vfi-in-{}.raw", tag));
+        let candidate_in = candidate_in.to_string_lossy().into_owned();
         let candidate_out = if full_shm {
-            format!("/dev/shm/lsfg-vfi-out-{}.raw", tag)
+            dir.join(format!("lsfg-vfi-out-{}.raw", tag))
+                .to_string_lossy().into_owned()
         } else {
             String::new()
         };
