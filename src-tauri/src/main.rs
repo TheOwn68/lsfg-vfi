@@ -85,9 +85,21 @@ struct VideoInfo {
     duration: f64,
 }
 
+const LOG_MAX_BYTES: u64 = 1024 * 1024;
+
 fn debug_log(line: &str) {
+    fn rotate(path: &Path) {
+        let Ok(meta) = fs::metadata(path) else { return };
+        if meta.len() <= LOG_MAX_BYTES {
+            return;
+        }
+        let backup = path.with_extension("log.1");
+        let _ = fs::rename(path, &backup);
+    }
+
     if let Some(home) = env::var_os("HOME") {
         let path = PathBuf::from(home).join(".lsfg-vfi.log");
+        rotate(&path);
         if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(file, "{}", line);
         }
