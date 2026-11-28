@@ -226,6 +226,46 @@ void readbackFrame(
     device.copyImageToMemory(copyInfo, dld);
 }
 
+// Convert RGBA to NV12 (limited range, BT.709). Emitted by the bridge so
+// FFmpeg does not have to run swscale on every frame before hwupload.
+void rgbaToNv12(
+    const std::vector<uint8_t>& rgba,
+    uint32_t width,
+    uint32_t height,
+    std::vector<uint8_t>& out
+) {
+    out.resize(static_cast<size_t>(width) * height * 3 / 2);
+    const size_t yPlane{static_cast<size_t>(width) * height};
+    for (size_t i = 0; i < yPlane; i++) {
+        const int r{rgba[i * 4]}, g{rgba[i * 4 + 1]}, b{rgba[i * 4 + 2]};
+        out[i] = static_cast<uint8_t>(
+            16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
+    }
+    for (uint32_t y = 0; y < height / 2; y++) {
+        for (uint32_t x = 0; x < width / 2; x++) {
+            int r{0}, g{0}, b{0};
+            for (uint32_t dy = 0; dy < 2; dy++) {
+                for (uint32_t dx = 0; dx < 2; dx++) {
+                    const size_t idx{
+                        (static_cast<size_t>(y * 2 + dy) * width + (x * 2 + dx)) * 4
+                    };
+                    r += rgba[idx];
+                    g += rgba[idx + 1];
+                    b += rgba[idx + 2];
+                }
+            }
+            r = (r + 2) >> 2;
+            g = (g + 2) >> 2;
+            b = (b + 2) >> 2;
+            const size_t uv{yPlane + (static_cast<size_t>(y) * width / 2 + x) * 2};
+            out[uv] = static_cast<uint8_t>(
+                128 + ((-26 * r - 86 * g + 112 * b + 128) >> 8));
+            out[uv + 1] = static_cast<uint8_t>(
+                128 + ((112 * r - 102 * g - 10 * b + 128) >> 8));
+        }
+    }
+}
+
 void writeAll(int fd, const std::vector<uint8_t>& data) {
     size_t offset{0};
     while (offset < data.size()) {
@@ -370,6 +410,7 @@ int main(int argc, char** argv) {
         const size_t frameBytes{static_cast<size_t>(opts.width) * opts.height * 4};
         std::vector<uint8_t> input(frameBytes);
         std::vector<uint8_t> output(frameBytes);
+        std::vector<uint8_t> nv12(static_cast<size_t>(opts.width) * opts.height * 3 / 2);
         const uint32_t generated{opts.multiplier - 1};
 
         uint64_t frameIndex{0};
@@ -393,7 +434,8 @@ int main(int argc, char** argv) {
             reader = std::make_unique<SharedReader>(opts.shmIn);
             if (shmOutput) {
                 writer = std::make_unique<SharedWriter>(
-                    opts.shmOut, opts.frameCount * opts.multiplier * frameBytes);
+                    opts.shmOut, static_cast<size_t>(opts.frameCount) * opts.multiplier
+                        * opts.width * opts.height * 3 / 2);
                 std::cerr << "[bridge] Shared-memory input + output enabled\n";
             } else {
                 std::cerr << "[bridge] Shared-memory input enabled (output streams)\n";
@@ -401,8 +443,9 @@ int main(int argc, char** argv) {
         }
 
         const auto emit = [&](const std::vector<uint8_t>& frame) {
-            if (writer) writer->write(frame);
-            else writeAll(STDOUT_FILENO, frame);
+            rgbaToNv12(frame, opts.width, opts.height, nv12);
+            if (writer) writer->write(nv12);
+            else writeAll(STDOUT_FILENO, nv12);
         };
         const auto nextFrame = [&]() -> bool {
             if (reader) {

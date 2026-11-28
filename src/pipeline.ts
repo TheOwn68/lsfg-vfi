@@ -200,7 +200,7 @@ export function runPipeline(
     "-f",
     "rawvideo",
     "-pix_fmt",
-    "rgba",
+    "nv12",
     "-s",
     `${interp.width}x${interp.height}`,
     "-r",
@@ -212,7 +212,7 @@ export function runPipeline(
     ...(opts.vaapi
       ? [
           "-vf",
-          `${interp.height !== opts.height ? `scale=${opts.width}:${opts.height},` : ""}format=nv12,hwupload`,
+          `${interp.height !== opts.height ? `scale=${opts.width}:${opts.height},` : ""}hwupload`,
           "-c:v",
           "h264_vaapi",
           "-qp",
@@ -241,7 +241,7 @@ export function runPipeline(
   const frameCount = Math.max(1, Math.round(opts.duration * opts.fps));
   const frameBytes = interp.width * interp.height * 4;
   const inputBytes = frameCount * frameBytes;
-  const outputBytes = inputBytes * opts.multiplier;
+  const outputBytes = frameCount * frameBytes / 4 * 3 / 2 * opts.multiplier;
   const free = shmAvailable();
   const eightGiB = 8 * 1024 * 1024 * 1024;
   // Fast path: both input and output in shared memory, but capped so a long
