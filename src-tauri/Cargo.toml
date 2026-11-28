@@ -1,6 +1,6 @@
 [package]
 name = "lsfg-vfi"
-version = "0.1.4"
+version = "0.1.5"
 description = "Fast video frame interpolation using lsfg-vk"
 edition = "2021"
 
