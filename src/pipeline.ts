@@ -246,8 +246,10 @@ export function runPipeline(
   const eightGiB = 8 * 1024 * 1024 * 1024;
   // Fast path: both input and output in shared memory, but capped so a long
   // or high-multiplier job cannot exhaust tmpfs (that caused SIGBUS at x8).
+  // Pre-allocation catches real quota failures, so only a small margin is
+  // needed. The old 1.5x margin pushed medium-length clips to the slow path.
   const fullShm = opts.shm && outputBytes < eightGiB
-    && free > (inputBytes + outputBytes) * 1.5;
+    && free > (inputBytes + outputBytes) * 1.1;
   // Middle path: shared input, streamed output.
   const inputShm = opts.shm && !fullShm && free > inputBytes * 2;
   let shmIn = "";

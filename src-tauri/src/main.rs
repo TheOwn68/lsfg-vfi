@@ -353,8 +353,9 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     let output_bytes = input_bytes * opts.multiplier as u64;
     let free = shm_free();
     let eight_gib = 8u64 * 1024 * 1024 * 1024;
+    // Pre-allocation catches real quota failures, so a small margin is enough.
     let full_shm = opts.shm && output_bytes < eight_gib
-        && free > (input_bytes + output_bytes).saturating_mul(3) / 2;
+        && free > (input_bytes + output_bytes).saturating_mul(11) / 10;
     let input_shm = opts.shm && !full_shm && free > input_bytes.saturating_mul(2);
     let (mut shm_in, mut shm_out) = (String::new(), String::new());
     if full_shm || input_shm {
