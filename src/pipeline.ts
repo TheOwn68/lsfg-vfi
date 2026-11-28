@@ -178,7 +178,7 @@ export function runPipeline(
     "-i",
     opts.input,
     ...(interp.height !== opts.height
-      ? ["-vf", `scale=${interp.width}:${interp.height}`]
+      ? ["-vf", `scale=${interp.width}:${interp.height}:flags=${interp.height <= 540 ? "point" : "bicubic"}`]
       : []),
     "-f",
     "rawvideo",
@@ -216,7 +216,7 @@ export function runPipeline(
     ...(opts.vaapi
       ? [
           "-vf",
-          `${interp.height !== opts.height ? `scale=${opts.width}:${opts.height},` : ""}format=nv12,hwupload`,
+          `${interp.height !== opts.height ? `scale=${opts.width}:${opts.height}:flags=lanczos,` : ""}format=nv12,hwupload`,
           "-c:v",
           "h264_vaapi",
           "-qp",
@@ -224,7 +224,7 @@ export function runPipeline(
         ]
       : [
           "-vf",
-          `${interp.height !== opts.height ? `scale=${opts.width}:${opts.height},` : ""}format=yuv420p`,
+          `${interp.height !== opts.height ? `scale=${opts.width}:${opts.height}:flags=lanczos,` : ""}format=yuv420p`,
           "-c:v",
           "libx264",
           "-preset",

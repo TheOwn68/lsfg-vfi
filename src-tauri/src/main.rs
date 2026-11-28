@@ -459,7 +459,9 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     ];
     if scaled {
         decode_args.extend([
-            "-vf".into(), format!("scale={}:{}", interp_w, interp_h),
+            "-vf".into(), format!("scale={}:{}:flags={}",
+                interp_w, interp_h,
+                if interp_h <= 540 { "point" } else { "bicubic" }),
         ]);
     }
     decode_args.extend([
@@ -489,7 +491,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         encode_args.extend(["-i".into(), opts.input.clone()]);
     }
     let upscale = if scaled {
-        format!("scale={}:{},", opts.width, opts.height)
+        format!("scale={}:{}:flags=lanczos,", opts.width, opts.height)
     } else {
         String::new()
     };
