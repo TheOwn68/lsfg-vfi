@@ -177,6 +177,7 @@
       <label class="toggle"><input type="checkbox" id="vaapi" /> GPU encode (VA-API)</label>
       <label class="toggle"><input type="checkbox" id="shm" /> Shared memory (experimental)</label>
       <label class="toggle"><input type="checkbox" id="sequential" /> Sequential: decode all → generate all → encode all</label>
+      <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale (VA-API)</label>
       <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
     </div>
     <div class="field" id="gpuField" style="display:none;margin-top:12px">
@@ -372,6 +373,7 @@ $("run").addEventListener("click", async () => {
       })(),
       shm: $("shm").checked,
       sequential: $("sequential").checked,
+      gpuDecode: $("gpuDecode").checked,
       duration: probedInfo?.duration || 0,
       gpu: $("gpuOverride").checked ? $("gpu").value.trim() : "",
     });

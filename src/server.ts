@@ -78,6 +78,7 @@ const server = Bun.serve({
           shm: body.shm === true,
           duration: Number(body.duration) || 0,
           sequential: body.sequential === true,
+          gpuDecode: body.gpuDecode === true,
         };
 
         if (!opts.input || !opts.output) return json({ error: "input and output required" }, 400);

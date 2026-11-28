@@ -76,6 +76,7 @@ struct RunOptions {
     shm: bool,
     duration: f64,
     sequential: bool,
+    gpu_decode: bool,
 }
 
 #[derive(Serialize)]
@@ -452,17 +453,31 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         }
     }
 
-    let mut decode_args: Vec<String> = vec![
-        "-v".into(), "error".into(),
-        "-progress".into(), "pipe:2".into(), "-nostats".into(),
-        "-y".into(), "-i".into(), opts.input.clone(),
-    ];
-    if scaled {
+    let mut decode_args: Vec<String> = vec![];
+    if opts.gpu_decode {
         decode_args.extend([
-            "-vf".into(), format!("scale={}:{}:flags={}",
-                interp_w, interp_h,
-                if interp_h <= 540 { "point" } else { "bicubic" }),
+            "-v".into(), "error".into(),
+            "-y".into(),
+            "-hwaccel".into(), "vaapi".into(),
+            "-hwaccel_device".into(), "/dev/dri/renderD128".into(),
+            "-hwaccel_output_format".into(), "vaapi".into(),
+            "-i".into(), opts.input.clone(),
+            "-vf".into(), format!(
+                "scale_vaapi=w={}:h={}:mode=hq,hwdownload,format=rgba", interp_w, interp_h),
         ]);
+    } else {
+        decode_args.extend([
+            "-v".into(), "error".into(),
+            "-progress".into(), "pipe:2".into(), "-nostats".into(),
+            "-y".into(), "-i".into(), opts.input.clone(),
+        ]);
+        if scaled {
+            decode_args.extend([
+                "-vf".into(), format!("scale={}:{}:flags={}",
+                    interp_w, interp_h,
+                    if interp_h <= 540 { "point" } else { "bicubic" }),
+            ]);
+        }
     }
     decode_args.extend([
         "-f".into(), "rawvideo".into(),

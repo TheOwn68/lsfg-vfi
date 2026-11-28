@@ -24,6 +24,7 @@ export interface RunOptions {
   shm: boolean;
   duration: number;
   sequential: boolean;
+  gpuDecode: boolean;
 }
 
 export function scaledSize(width: number, height: number, targetHeight: number) {
@@ -168,24 +169,30 @@ export function runPipeline(
     ...(opts.gpu ? ["--gpu", opts.gpu] : []),
   ];
 
-  const decodeArgs = [
-    "-v",
-    "error",
-    "-progress",
-    "pipe:2",
-    "-nostats",
-    "-y",
-    "-i",
-    opts.input,
-    ...(interp.height !== opts.height
-      ? ["-vf", `scale=${interp.width}:${interp.height}:flags=${interp.height <= 540 ? "point" : "bicubic"}`]
-      : []),
-    "-f",
-    "rawvideo",
-    "-pix_fmt",
-    "rgba",
-    "-",
-  ];
+  const decodeArgs = opts.gpuDecode
+    ? [
+        "-v", "error",
+        "-y",
+        "-hwaccel", "vaapi",
+        "-hwaccel_device", "/dev/dri/renderD128",
+        "-hwaccel_output_format", "vaapi",
+        "-i", opts.input,
+        "-vf", `scale_vaapi=w=${interp.width}:h=${interp.height}:mode=hq,hwdownload,format=rgba`,
+        "-f", "rawvideo",
+        "-pix_fmt", "rgba",
+        "-",
+      ]
+    : [
+        "-v", "error",
+        "-progress", "pipe:2", "-nostats", "-y",
+        "-i", opts.input,
+        ...(interp.height !== opts.height
+          ? ["-vf", `scale=${interp.width}:${interp.height}:flags=${interp.height <= 540 ? "point" : "bicubic"}`]
+          : []),
+        "-f", "rawvideo",
+        "-pix_fmt", "rgba",
+        "-",
+      ];
 
   const encodeArgs = [
     "-v",
