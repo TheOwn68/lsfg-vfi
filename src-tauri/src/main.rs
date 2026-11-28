@@ -831,6 +831,7 @@ fn open(path: String) {
 }
 
 fn main() {
+    debug_log("app starting");
     tauri::Builder::default()
         .manage(Arc::new(AppState::default()))
         .invoke_handler(tauri::generate_handler![detect, probe, run, status, stop, pick, pick_folder, open])
