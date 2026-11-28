@@ -84,7 +84,6 @@ struct RunOptions {
     scene_detect: bool,
     big_pipes: bool,
     low_mem: bool,
-    parallel: bool,
 }
 
 #[derive(Serialize)]
@@ -396,7 +395,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         && free > (input_bytes + output_bytes).saturating_mul(11) / 10);
     let input_shm = opts.shm && !full_shm && free > input_bytes.saturating_mul(2);
     let (mut shm_in, mut shm_out) = (String::new(), String::new());
-    if full_shm || input_shm || opts.parallel {
+    if full_shm || input_shm {
         let tag = format!("{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis());
@@ -563,90 +562,6 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         ]);
     }
     encode_args.extend(["-y".into(), opts.output.clone()]);
-
-    if opts.parallel && !shm_in.is_empty() {
-        // Two lsfg instances on split frame ranges of the same shared input.
-        let result = (|| -> Result<(), String> {
-            let dstatus = Command::new(&opts.ffmpeg)
-                .args(&decode_args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(|e| format!("decode: {}", e))?;
-            if !dstatus.status.success() {
-                return Err("decode failed".into());
-            }
-
-            let half = frame_count / 2;
-            let tag = format!("{}-p", std::process::id());
-            let out1 = format!("/dev/shm/lsfg-vfi-p1-{}.raw", tag);
-            let out2 = format!("/dev/shm/lsfg-vfi-p2-{}.raw", tag);
-            let merged = format!("/dev/shm/lsfg-vfi-merged-{}.raw", tag);
-            let frame_bytes = interp_w as u64 * interp_h as u64 * 4;
-            for (path, bytes) in [
-                (&out1, half * frame_bytes * opts.multiplier as u64),
-                (&out2, (frame_count - half) * frame_bytes * opts.multiplier as u64),
-            ] {
-                let f = fs::OpenOptions::new().create(true).write(true).open(path)
-                    .map_err(|e| e.to_string())?;
-                f.set_len(bytes).map_err(|e| e.to_string())?;
-            }
-
-            let mk_args = |offset: u64, count: u64, out: &str| -> Vec<String> {
-                let mut a: Vec<String> = bridge_args.iter()
-                    .filter(|s| *s != "--shm-in" && *s != "--frame-count" && *s != "--shm-out")
-                    .filter(|s| !s.starts_with("/dev/shm/lsfg-vfi-"))
-                    .cloned()
-                    .collect();
-                a.push("--shm-in".into());
-                a.push(shm_in.clone());
-                a.push("--frame-count".into());
-                a.push(count.to_string());
-                a.push("--frame-offset".into());
-                a.push(offset.to_string());
-                a.push("--shm-out".into());
-                a.push(out.to_string());
-                a
-            };
-            let mut b1 = Command::new(&opts.bridge)
-                .args(mk_args(0, half, &out1))
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
-                .spawn().map_err(|e| format!("bridge1: {}", e))?;
-            let mut b2 = Command::new(&opts.bridge)
-                .args(mk_args(half, frame_count - half, &out2))
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
-                .spawn().map_err(|e| format!("bridge2: {}", e))?;
-            let s1 = b1.wait().map_err(|e| e.to_string())?;
-            let s2 = b2.wait().map_err(|e| e.to_string())?;
-            if !s1.success() || !s2.success() {
-                return Err("parallel bridge failed".into());
-            }
-
-            // Merge halves into one raw file using std::io::copy.
-            let mut merged_file = fs::File::create(&merged).map_err(|e| e.to_string())?;
-            for p in [&out1, &out2] {
-                let mut f = fs::File::open(p).map_err(|e| e.to_string())?;
-                io::copy(&mut f, &mut merged_file).map_err(|e| e.to_string())?;
-            }
-            drop(merged_file);
-
-            let mut ea = encode_args.clone();
-            let idx = ea.iter().position(|s| s == "-i").ok_or("missing -i")?;
-            ea[idx + 1] = merged.clone();
-            let status = Command::new(&opts.ffmpeg)
-                .args(&ea)
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
-                .output()
-                .map_err(|e| format!("encode: {}", e))?;
-            for p in [&out1, &out2, &merged] {
-                let _ = fs::remove_file(p);
-            }
-            if status.status.success() { Ok(()) } else { Err("encode failed".into()) }
-        })();
-        let _ = fs::remove_file(&shm_in);
-        return result;
-    }
 
     if !shm_in.is_empty() && !shm_out.is_empty() {
         // Full shared memory: sequential stages, each as fast as possible.

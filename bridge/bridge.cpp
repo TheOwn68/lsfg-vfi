@@ -45,7 +45,6 @@ struct Options {
     std::string shmIn;
     std::string shmOut;
     uint64_t frameCount = 0;
-    uint64_t frameOffset = 0;
     uint32_t width = 0;
     uint32_t height = 0;
     float flow = 0.5F;
@@ -72,7 +71,6 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--shm-in") opts.shmIn = needsValue("--shm-in");
         else if (arg == "--shm-out") opts.shmOut = needsValue("--shm-out");
         else if (arg == "--frame-count") opts.frameCount = std::stoull(needsValue("--frame-count"));
-        else if (arg == "--frame-offset") opts.frameOffset = std::stoull(needsValue("--frame-offset"));
         else if (arg == "--width") opts.width = static_cast<uint32_t>(std::stoul(needsValue("--width")));
         else if (arg == "--height") opts.height = static_cast<uint32_t>(std::stoul(needsValue("--height")));
         else if (arg == "--flow") opts.flow = std::stof(needsValue("--flow"));
@@ -457,7 +455,7 @@ int main(int argc, char** argv) {
         const auto nextFrame = [&]() -> bool {
             if (reader) {
                 if (frameIndex >= opts.frameCount) return false;
-                const uint8_t* src{reader->frame(frameIndex + opts.frameOffset, frameBytes)};
+                const uint8_t* src{reader->frame(frameIndex, frameBytes)};
                 std::memcpy(input.data(), src, frameBytes);
                 return true;
             }

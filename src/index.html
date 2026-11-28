@@ -189,7 +189,6 @@
       <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection (log cuts)</label>
       <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers (RAM permitting)</label>
       <label class="toggle"><input type="checkbox" id="lowMem" /> Low-memory encode (less VA-API RAM)</label>
-      <label class="toggle"><input type="checkbox" id="parallel" /> Parallel (2 lsfg instances, ~8% faster)</label>
       <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
     </div>
     <div class="field" id="gpuField" style="display:none;margin-top:12px">
@@ -394,7 +393,6 @@ $("run").addEventListener("click", async () => {
       sceneDetect: $("sceneDetect").checked,
       bigPipes: $("bigPipes").checked,
       lowMem: $("lowMem").checked,
-      parallel: $("parallel").checked,
       tmpDir: $("tmpDir").value.trim(),
       duration: probedInfo?.duration || 0,
       gpu: $("gpuOverride").checked ? $("gpu").value.trim() : "",
