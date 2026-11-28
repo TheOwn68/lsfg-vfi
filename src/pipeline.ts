@@ -194,7 +194,7 @@ export function runPipeline(
           const filters: string[] = [];
           if (opts.sceneDetect) filters.push("scdet=threshold=0.4");
           if (interp.height !== opts.height)
-            filters.push(`scale=${interp.width}:${interp.height}:flags=${interp.height <= 540 ? "point" : "bicubic"}`);
+            filters.push(`scale=${interp.width}:${interp.height}:flags=${interp.height <= 540 ? "neighbor" : "bicubic"}`);
           return filters.length ? ["-vf", filters.join(",")] : [];
         })(),
         "-f", "rawvideo",

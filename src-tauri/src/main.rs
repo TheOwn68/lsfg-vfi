@@ -489,7 +489,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         if scaled {
             filters.push(format!("scale={}:{}:flags={}",
                 interp_w, interp_h,
-                if interp_h <= 540 { "point" } else { "bicubic" }));
+                if interp_h <= 540 { "neighbor" } else { "bicubic" }));
         }
         if !filters.is_empty() {
             decode_args.extend(["-vf".into(), filters.join(",")]);
