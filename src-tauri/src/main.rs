@@ -326,11 +326,9 @@ fn read_stderr(child: &mut Child, job: Arc<Mutex<Job>>, prefix: &str) {
             let reader = io::BufReader::new(stderr);
             for line in reader.lines().flatten() {
                 let line = line.trim();
-                let useful = line.starts_with('[')
-                    || line.starts_with("frame=")
-                    || line.starts_with("progress=");
-                if useful && !line.is_empty() {
-                    Job::push(&job, format!("{}: {}", prefix, line));
+                // Only generation (bridge) progress is shown to the user.
+                if prefix == "bridge" && !line.is_empty() {
+                    Job::push(&job, line.to_string());
                 }
             }
         });
@@ -520,14 +518,9 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
                 .stderr(Stdio::piped())
                 .output()
                 .map_err(|e| format!("{}: {}", prefix, e))?;
-            for line in String::from_utf8_lossy(&output.stderr).lines() {
-                let line = line.trim();
-                if (line.starts_with('[') || line.starts_with("frame=")
-                    || line.starts_with("progress=")) && !line.is_empty()
-                {
-                    Job::push(&job, format!("{}: {}", prefix, line));
-                }
-            }
+            // Decode/encode stderr is drained but not shown — only the
+            // bridge's generation progress appears in the log.
+            let _ = String::from_utf8_lossy(&output.stderr);
             if output.status.success() {
                 Ok(())
             } else {

@@ -309,8 +309,8 @@ export function runPipeline(
       const wait = (proc: ChildProcess, prefix: string): Promise<void> =>
         new Promise((res, rej) => {
           const flush = collectStderr(proc, (line) => {
-            if (/^(frame|progress)=/.test(line) || line.startsWith("["))
-              onProgress(`${prefix}: ${line}`);
+            if (prefix === "bridge" && (line.startsWith("[") || line.trim()))
+              onProgress(line);
           });
           proc.on("error", (e) => { flush(); rej(new Error(`${prefix}: ${e.message}`)); });
           proc.on("close", (code) => {
@@ -346,12 +346,10 @@ export function runPipeline(
 
   if (!shmOut && shmIn) {
     return new Promise((resolve, reject) => {
-      const statLine = (line: string) =>
-        /^(frame|progress)=/.test(line) || line.startsWith("[");
       const wait = (proc: ChildProcess, prefix: string): Promise<void> =>
         new Promise((res, rej) => {
           const flush = collectStderr(proc, (line) => {
-            if (statLine(line)) onProgress(`${prefix}: ${line}`);
+            if (prefix === "bridge" && line.trim()) onProgress(line);
           });
           proc.on("error", (e) => { flush(); rej(new Error(`${prefix}: ${e.message}`)); });
           proc.on("close", (code) => {
@@ -393,15 +391,12 @@ export function runPipeline(
     onProcess?.(bridge);
     onProcess?.(encode);
 
-    const statLine = (line: string) =>
-      /^(frame|progress)=/.test(line) || line.startsWith("[");
-    const flushDecode = collectStderr(decode, (line) => {
-      if (statLine(line)) onProgress(`decode: ${line}`);
-    });
+    // Only surface bridge/generation progress. Decode and encode stderr is
+    // consumed (to keep the pipes draining) but never shown in the log.
+    const drain = (proc: ChildProcess) => collectStderr(proc, () => {});
+    const flushDecode = drain(decode);
     const flushBridge = collectStderr(bridge, (line) => onProgress(line));
-    const flushEncode = collectStderr(encode, (line) => {
-      if (statLine(line)) onProgress(`encode: ${line}`);
-    });
+    const flushEncode = drain(encode);
 
     decode.stdout!.pipe(bridge.stdin!);
     bridge.stdout!.pipe(encode.stdin!);
