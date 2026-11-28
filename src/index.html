@@ -231,8 +231,16 @@ function check(label, ok, warn) {
   return `<div class="checks"><span class="dot ${cls}"></span><span>${label}</span></div>`;
 }
 
+const LAST_FOLDER_KEY = "lsfg-vfi-last-folder";
+
 async function loadDetect() {
   detected = await api("/api/detect");
+  try {
+    const last = localStorage.getItem(LAST_FOLDER_KEY);
+    if (last) $("folder").value = last;
+  } catch {
+    // localStorage unavailable — ignore
+  }
   $("dll").value = detected.dll || "";
   $("lsfgsrc").value = detected.lsfgSrc || "";
   $("bridge").value = detected.bridge || "";
@@ -297,11 +305,18 @@ function computedOutput() {
 function updateOutputHint() {
   $("outputHint").textContent = "Output: " + (computedOutput() || "<folder>/<video name>_lsfg.mp4");
 }
-$("folder").addEventListener("change", updateOutputHint);
+$("folder").addEventListener("change", () => {
+  try { localStorage.setItem(LAST_FOLDER_KEY, $("folder").value.trim()); } catch { /* ignore */ }
+  updateOutputHint();
+});
 $("input").addEventListener("change", () => { doProbe(); updateOutputHint(); });
 $("pickFolder").addEventListener("click", async () => {
   const p = await api("/api/pick-folder", {});
-  if (p.path) { $("folder").value = p.path; updateOutputHint(); }
+  if (p.path) {
+    $("folder").value = p.path;
+    try { localStorage.setItem(LAST_FOLDER_KEY, p.path); } catch { /* ignore */ }
+    updateOutputHint();
+  }
 });
 $("clear").addEventListener("click", () => ($("log").textContent = ""));
 

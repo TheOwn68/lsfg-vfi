@@ -196,7 +196,12 @@ fn vaapi_works(ffmpeg: &Option<String>) -> bool {
         }
         let device = format!("vaapi=va:{}", entry.path().display());
         let result = Command::new(ffmpeg)
-            .args(["-v", "error", "-init_hw_device", &device, "-f", "null", "-"])
+            .args([
+                "-v", "error",
+                "-init_hw_device", &device,
+                "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1",
+                "-frames:v", "1", "-f", "null", "-",
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

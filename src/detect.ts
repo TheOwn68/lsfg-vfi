@@ -65,7 +65,12 @@ function vaapiWorks(ffmpeg: string | null): boolean {
   for (const node of nodes) {
     const result = spawnSync(
       ffmpeg,
-      ["-v", "error", "-init_hw_device", `vaapi=va:${node}`, "-f", "null", "-"],
+      [
+        "-v", "error",
+        "-init_hw_device", `vaapi=va:${node}`,
+        "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1",
+        "-frames:v", "1", "-f", "null", "-",
+      ],
       { input: "", timeout: 3000, stdio: ["pipe", "ignore", "ignore"] }
     );
     if (result.status === 0) return true;

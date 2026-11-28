@@ -391,9 +391,13 @@ export function runPipeline(
     onProcess?.(bridge);
     onProcess?.(encode);
 
-    // Only surface bridge/generation progress. Decode and encode stderr is
-    // consumed (to keep the pipes draining) but never shown in the log.
-    const drain = (proc: ChildProcess) => collectStderr(proc, () => {});
+    // Surface generation progress and any ffmpeg errors, but hide the
+    // per-frame stats. Stderr is still drained so the pipes keep flowing.
+    const drain = (proc: ChildProcess) =>
+      collectStderr(proc, (line) => {
+        if (line.startsWith("[") || /error|failed|invalid/i.test(line))
+          onProgress(line);
+      });
     const flushDecode = drain(decode);
     const flushBridge = collectStderr(bridge, (line) => onProgress(line));
     const flushEncode = drain(encode);
