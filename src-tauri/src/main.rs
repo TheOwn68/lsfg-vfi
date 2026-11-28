@@ -688,10 +688,11 @@ fn run(opts: RunOptions, state: State<'_, Arc<AppState>>) -> Result<String, Stri
     let job2 = job.clone();
     let state = Arc::clone(&state);
     let id2 = id.clone();
+    let started = std::time::Instant::now();
     thread::spawn(move || {
         match run_pipeline(opts, job2.clone(), &state, &id2) {
             Ok(()) => {
-                Job::push(&job2, "[bridge] Done".into());
+                Job::push(&job2, format!("Done in {:.1}s", started.elapsed().as_secs_f64()));
                 if let Ok(mut j) = job2.lock() { j.running = false; j.done = true; }
             }
             Err(e) => {

@@ -85,6 +85,7 @@ const server = Bun.serve({
         const id = `job-${++nextJob}`;
         const job: Job = { running: true, lines: [], error: null, done: false, processes: [] };
         jobs.set(id, job);
+        const jobStart = Date.now();
 
         void runPipeline(
           opts,
@@ -95,6 +96,7 @@ const server = Bun.serve({
           (proc) => job.processes.push(proc)
         )
           .then(() => {
+            job.lines.push(`Done in ${((Date.now() - jobStart) / 1000).toFixed(1)}s`);
             job.running = false;
             job.done = true;
           })
