@@ -385,15 +385,24 @@ int main(int argc, char** argv) {
         };
 
         const bool shmMode{!opts.shmIn.empty()};
+        const bool shmOutput{shmMode && !opts.shmOut.empty()};
         std::unique_ptr<SharedReader> reader;
+        std::unique_ptr<SharedWriter> writer;
         if (shmMode) {
             if (opts.frameCount == 0) fail("--frame-count required with --shm-in");
             reader = std::make_unique<SharedReader>(opts.shmIn);
-            std::cerr << "[bridge] Shared-memory input enabled (output streams)\n";
+            if (shmOutput) {
+                writer = std::make_unique<SharedWriter>(
+                    opts.shmOut, opts.frameCount * opts.multiplier * frameBytes);
+                std::cerr << "[bridge] Shared-memory input + output enabled\n";
+            } else {
+                std::cerr << "[bridge] Shared-memory input enabled (output streams)\n";
+            }
         }
 
         const auto emit = [&](const std::vector<uint8_t>& frame) {
-            writeAll(STDOUT_FILENO, frame);
+            if (writer) writer->write(frame);
+            else writeAll(STDOUT_FILENO, frame);
         };
         const auto nextFrame = [&]() -> bool {
             if (reader) {

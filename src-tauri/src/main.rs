@@ -330,23 +330,53 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
 
     let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
     let input_bytes = frame_count * interp_w as u64 * interp_h as u64 * 4;
-    let needed = input_bytes + 128 * 1024 * 1024;
+    let output_bytes = input_bytes * opts.multiplier as u64;
     let free = shm_free();
-    let shm_enabled = opts.shm && free > needed.saturating_mul(2);
-    let shm_in = if shm_enabled {
+    let eight_gib = 8u64 * 1024 * 1024 * 1024;
+    let full_shm = opts.shm && output_bytes < eight_gib
+        && free > (input_bytes + output_bytes).saturating_mul(3) / 2;
+    let input_shm = opts.shm && !full_shm && free > input_bytes.saturating_mul(2);
+    let (mut shm_in, mut shm_out) = (String::new(), String::new());
+    if full_shm || input_shm {
         let tag = format!("{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis());
-        let path = format!("/dev/shm/lsfg-vfi-in-{}.raw", tag);
-        // Create it now so the bridge can open it while the decoder writes.
-        let _ = fs::File::create(&path);
-        path
-    } else {
-        String::new()
-    };
-    if shm_enabled {
-        Job::push(&job, format!("[bridge] shared-memory input ({} MB, {} MB free)",
-            input_bytes / 1048576, free / 1048576));
+        let candidate_in = format!("/dev/shm/lsfg-vfi-in-{}.raw", tag);
+        let candidate_out = if full_shm {
+            format!("/dev/shm/lsfg-vfi-out-{}.raw", tag)
+        } else {
+            String::new()
+        };
+        // Pre-allocate so tmpfs quota failures happen here, not midway
+        // through decoding with a confusing "Disk quota exceeded".
+        let mut allocated = true;
+        if let Ok(file) = fs::OpenOptions::new().create(true).write(true).open(&candidate_in) {
+            if file.set_len(input_bytes).is_err() {
+                allocated = false;
+            }
+        } else {
+            allocated = false;
+        }
+        if allocated && !candidate_out.is_empty() {
+            if let Ok(file) = fs::OpenOptions::new().create(true).write(true).open(&candidate_out) {
+                if file.set_len(output_bytes).is_err() {
+                    allocated = false;
+                }
+            } else {
+                allocated = false;
+            }
+        }
+        if allocated {
+            shm_in = candidate_in;
+            shm_out = candidate_out;
+            Job::push(&job, format!("[bridge] shared memory: {} ({} MB in, {} MB free)",
+                if full_shm { "input+output" } else { "input" },
+                input_bytes / 1048576, free / 1048576));
+        } else {
+            let _ = fs::remove_file(&candidate_in);
+            let _ = fs::remove_file(&candidate_out);
+            Job::push(&job, "[bridge] shared memory allocation failed — using pipes".into());
+        }
     }
 
     let target_fps = opts.fps * opts.multiplier as f64;
@@ -363,11 +393,15 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         bridge_args.push("--gpu".into());
         bridge_args.push(opts.gpu.clone());
     }
-    if shm_enabled {
+    if !shm_in.is_empty() {
         bridge_args.push("--shm-in".into());
         bridge_args.push(shm_in.clone());
         bridge_args.push("--frame-count".into());
         bridge_args.push(frame_count.to_string());
+        if !shm_out.is_empty() {
+            bridge_args.push("--shm-out".into());
+            bridge_args.push(shm_out.clone());
+        }
     }
 
     let mut decode_args: Vec<String> = vec![
@@ -383,7 +417,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     decode_args.extend([
         "-f".into(), "rawvideo".into(),
         "-pix_fmt".into(), "rgba".into(),
-        if shm_enabled { shm_in.clone() } else { "-".into() },
+        if !shm_in.is_empty() { shm_in.clone() } else { "-".into() },
     ]);
     let mut encode_args: Vec<String> = vec![
         "-v".into(), "error".into(),
@@ -400,7 +434,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         "-pix_fmt".into(), "rgba".into(),
         "-s".into(), format!("{}x{}", interp_w, interp_h),
         "-r".into(), format!("{}", target_fps),
-        "-i".into(), "-".into(),
+        "-i".into(), if !shm_out.is_empty() { shm_out.clone() } else { "-".into() },
     ]);
     // Audio input must be declared before output options like -vf / -map.
     if opts.audio {
@@ -434,7 +468,42 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     }
     encode_args.extend(["-y".into(), opts.output.clone()]);
 
-    if shm_enabled {
+    if !shm_in.is_empty() && !shm_out.is_empty() {
+        // Full shared memory: sequential stages, each as fast as possible.
+        let run_seq = |cmd: &str, args: &Vec<String>, prefix: &str| -> Result<(), String> {
+            let output = Command::new(cmd)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("{}: {}", prefix, e))?;
+            for line in String::from_utf8_lossy(&output.stderr).lines() {
+                let line = line.trim();
+                if (line.starts_with('[') || line.starts_with("frame=")
+                    || line.starts_with("progress=")) && !line.is_empty()
+                {
+                    Job::push(&job, format!("{}: {}", prefix, line));
+                }
+            }
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(format!("{} exited with {}", prefix, output.status))
+            }
+        };
+        let result = (|| -> Result<(), String> {
+            run_seq(&opts.ffmpeg, &decode_args, "decode")?;
+            run_seq(&opts.bridge, &bridge_args, "bridge")?;
+            run_seq(&opts.ffmpeg, &encode_args, "encode")?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(&shm_in);
+        let _ = fs::remove_file(&shm_out);
+        return result;
+    }
+
+    if !shm_in.is_empty() && shm_out.is_empty() {
         // Decode, bridge and encode all run concurrently on separate cores.
         // Decode fills the shared file while the bridge maps frames as they
         // arrive and the encoder consumes the bridge's streamed output.

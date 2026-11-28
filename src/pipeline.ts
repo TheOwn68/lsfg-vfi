@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, statfsSync, truncateSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -219,26 +219,54 @@ export function runPipeline(
   // Shared memory is used for the DECODE side only: the output stream stays
   // a pipe so memory use is bounded regardless of multiplier or clip length.
   const frameCount = Math.max(1, Math.round(opts.duration * opts.fps));
-  const inputBytes = frameCount * interp.width * interp.height * 4;
-  const needed = inputBytes + 128 * 1024 * 1024;
+  const frameBytes = interp.width * interp.height * 4;
+  const inputBytes = frameCount * frameBytes;
+  const outputBytes = inputBytes * opts.multiplier;
   const free = shmAvailable();
-  const shmEnabled = opts.shm && free > needed * 2;
+  const eightGiB = 8 * 1024 * 1024 * 1024;
+  // Fast path: both input and output in shared memory, but capped so a long
+  // or high-multiplier job cannot exhaust tmpfs (that caused SIGBUS at x8).
+  const fullShm = opts.shm && outputBytes < eightGiB
+    && free > (inputBytes + outputBytes) * 1.5;
+  // Middle path: shared input, streamed output.
+  const inputShm = opts.shm && !fullShm && free > inputBytes * 2;
   let shmIn = "";
-  if (shmEnabled) {
+  let shmOut = "";
+  if (fullShm || inputShm) {
     const dir = shmDir();
     const tag = `${process.pid}-${Date.now()}`;
-    shmIn = join(dir, `lsfg-vfi-in-${tag}.raw`);
-    writeFileSync(shmIn, "");
-    onProgress(`shared-memory input (${(inputBytes / 1048576).toFixed(0)} MB, ${(free / 1048576).toFixed(0)} MB free)`);
-    decodeArgs[decodeArgs.length - 1] = shmIn;
-    bridgeArgs.push("--shm-in", shmIn, "--frame-count", String(frameCount));
+    const candidateIn = join(dir, `lsfg-vfi-in-${tag}.raw`);
+    const candidateOut = fullShm ? join(dir, `lsfg-vfi-out-${tag}.raw`) : "";
+    let allocated = false;
+    try {
+      // Pre-allocate so a quota/tmpfs limit fails here, not midway through
+      // the decode with a confusing "Disk quota exceeded".
+      truncateSync(candidateIn, inputBytes);
+      if (candidateOut) truncateSync(candidateOut, outputBytes);
+      allocated = true;
+    } catch {
+      try { unlinkSync(candidateIn); } catch { /* ignore */ }
+      try { if (candidateOut) unlinkSync(candidateOut); } catch { /* ignore */ }
+    }
+    if (allocated) {
+      shmIn = candidateIn;
+      shmOut = candidateOut;
+      onProgress(`shared memory: ${fullShm ? "input+output" : "input"} ` +
+        `(${(inputBytes / 1048576).toFixed(0)} MB in, ${(free / 1048576).toFixed(0)} MB free)`);
+      decodeArgs[decodeArgs.length - 1] = shmIn;
+      bridgeArgs.push("--shm-in", shmIn, "--frame-count", String(frameCount));
+      if (fullShm) bridgeArgs.push("--shm-out", shmOut);
+    } else {
+      onProgress("shared memory allocation failed — using pipes");
+    }
   }
 
   const cleanup = () => {
     if (shmIn) { try { unlinkSync(shmIn); } catch { /* ignore */ } }
+    if (shmOut) { try { unlinkSync(shmOut); } catch { /* ignore */ } }
   };
 
-  if (shmEnabled) {
+  if (shmOut) {
     return new Promise((resolve, reject) => {
       const wait = (proc: ChildProcess, prefix: string): Promise<void> =>
         new Promise((res, rej) => {
@@ -256,8 +284,46 @@ export function runPipeline(
 
       void (async () => {
         try {
-          // All three run concurrently: decode writes into shared memory,
-          // the bridge maps frames as they arrive, encode consumes its output.
+          // Full shared memory: sequential stages, each as fast as possible.
+          // The encoder reads the completed output file after the bridge exits.
+          const inPos = encodeArgs.indexOf("-i");
+          encodeArgs[inPos + 1] = shmOut;
+          const run = (cmd: string, args: string[], prefix: string) => {
+            const proc = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
+            onProcess?.(proc);
+            return wait(proc, prefix);
+          };
+          await run(opts.ffmpeg, decodeArgs, "decode");
+          await run(opts.bridge, bridgeArgs, "bridge");
+          await run(opts.ffmpeg, encodeArgs, "encode");
+          cleanup();
+          resolve();
+        } catch (e) {
+          cleanup();
+          reject(e instanceof Error ? e : new Error(String(e)));
+        }
+      })();
+    });
+  }
+
+  if (!shmOut && shmIn) {
+    return new Promise((resolve, reject) => {
+      const statLine = (line: string) =>
+        /^(frame|progress)=/.test(line) || line.startsWith("[");
+      const wait = (proc: ChildProcess, prefix: string): Promise<void> =>
+        new Promise((res, rej) => {
+          const flush = collectStderr(proc, (line) => {
+            if (statLine(line)) onProgress(`${prefix}: ${line}`);
+          });
+          proc.on("error", (e) => { flush(); rej(new Error(`${prefix}: ${e.message}`)); });
+          proc.on("close", (code) => {
+            flush();
+            if (code === 0) res();
+            else rej(new Error(`${prefix} exited with ${code}`));
+          });
+        });
+      void (async () => {
+        try {
           const decode = spawn(opts.ffmpeg, decodeArgs, { stdio: ["ignore", "ignore", "pipe"] });
           const bridge = spawn(opts.bridge, bridgeArgs, { stdio: ["ignore", "pipe", "pipe"] });
           const encode = spawn(opts.ffmpeg, encodeArgs, { stdio: ["pipe", "ignore", "pipe"] });
