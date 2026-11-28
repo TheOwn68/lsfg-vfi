@@ -128,6 +128,11 @@
       </div>
       <div class="hint" id="outputHint">Output: &lt;folder&gt;/&lt;video name&gt;_lsfg.mp4</div>
     </div>
+    <div class="field">
+      <label>Temp folder (large temp files, default: home)</label>
+      <input type="text" id="tmpDir" placeholder="default (home directory)" />
+      <div class="hint">Used when shared memory is too small for the job</div>
+    </div>
     <div class="row3">
       <div class="field"><label>Width</label><input type="text" id="width" placeholder="auto" /></div>
       <div class="field"><label>Height</label><input type="text" id="height" placeholder="auto" /></div>
@@ -178,6 +183,7 @@
       <label class="toggle"><input type="checkbox" id="shm" /> Shared memory (experimental)</label>
       <label class="toggle"><input type="checkbox" id="sequential" /> Sequential: decode all → generate all → encode all</label>
       <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale (VA-API)</label>
+      <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection (log cuts)</label>
       <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
     </div>
     <div class="field" id="gpuField" style="display:none;margin-top:12px">
@@ -374,6 +380,8 @@ $("run").addEventListener("click", async () => {
       shm: $("shm").checked,
       sequential: $("sequential").checked,
       gpuDecode: $("gpuDecode").checked,
+      sceneDetect: $("sceneDetect").checked,
+      tmpDir: $("tmpDir").value.trim(),
       duration: probedInfo?.duration || 0,
       gpu: $("gpuOverride").checked ? $("gpu").value.trim() : "",
     });

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, statfsSync, statSync, truncateSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, statfsSync, statSync, truncateSync, unlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export interface RunOptions {
@@ -25,6 +25,8 @@ export interface RunOptions {
   duration: number;
   sequential: boolean;
   gpuDecode: boolean;
+  tmpDir: string;
+  sceneDetect: boolean;
 }
 
 export function scaledSize(width: number, height: number, targetHeight: number) {
@@ -106,8 +108,8 @@ function shmAvailable(): number {
   return 0;
 }
 
-function cleanStaleShm() {
-  for (const dir of ["/dev/shm", tmpdir()]) {
+function cleanStaleShm(extra: string) {
+  for (const dir of ["/dev/shm", tmpdir(), homedir(), extra].filter(Boolean)) {
     try {
       for (const name of readdirSync(dir)) {
         if (!name.startsWith("lsfg-vfi-") || !name.endsWith(".raw")) continue;
@@ -134,7 +136,9 @@ function shmDir(preferDisk = false): string {
       // fall through
     }
   }
-  return tmpdir();
+  // /tmp is often tmpfs with the same memory limit as /dev/shm. Use the
+  // home directory (a real disk) for large sequential files instead.
+  return homedir();
 }
 
 export function runPipeline(
@@ -183,12 +187,16 @@ export function runPipeline(
         "-",
       ]
     : [
-        "-v", "error",
+        "-v", opts.sceneDetect ? "info" : "error",
         "-progress", "pipe:2", "-nostats", "-y",
         "-i", opts.input,
-        ...(interp.height !== opts.height
-          ? ["-vf", `scale=${interp.width}:${interp.height}:flags=${interp.height <= 540 ? "point" : "bicubic"}`]
-          : []),
+        ...(() => {
+          const filters: string[] = [];
+          if (opts.sceneDetect) filters.push("scdet=threshold=0.4");
+          if (interp.height !== opts.height)
+            filters.push(`scale=${interp.width}:${interp.height}:flags=${interp.height <= 540 ? "point" : "bicubic"}`);
+          return filters.length ? ["-vf", filters.join(",")] : [];
+        })(),
         "-f", "rawvideo",
         "-pix_fmt", "rgba",
         "-",
@@ -248,7 +256,7 @@ export function runPipeline(
   // instead of two 8 MB pipe copies. Guarded by available shm space.
   // Shared memory is used for the DECODE side only: the output stream stays
   // a pipe so memory use is bounded regardless of multiplier or clip length.
-  cleanStaleShm();
+  cleanStaleShm(opts.tmpDir);
   const frameCount = Math.max(1, Math.round(opts.duration * opts.fps));
   const frameBytes = interp.width * interp.height * 4;
   const inputBytes = frameCount * frameBytes;
@@ -269,7 +277,11 @@ export function runPipeline(
   let shmIn = "";
   let shmOut = "";
   if (fullShm || inputShm || sequentialFull) {
-    const dir = shmDir(sequentialFull && free <= (inputBytes + outputBytes) * 1.1);
+    let dir = shmDir(sequentialFull && free <= (inputBytes + outputBytes) * 1.1);
+    if (opts.tmpDir && (sequentialFull || !dir.startsWith("/dev/shm"))) {
+      dir = opts.tmpDir;
+      try { mkdirSync(dir, { recursive: true }); } catch { /* ignore */ }
+    }
     const tag = `${process.pid}-${Date.now()}`;
     const candidateIn = join(dir, `lsfg-vfi-in-${tag}.raw`);
     const useTwoFiles = fullShm || sequentialFull;
@@ -414,7 +426,7 @@ export function runPipeline(
     // per-frame stats. Stderr is still drained so the pipes keep flowing.
     const drain = (proc: ChildProcess) =>
       collectStderr(proc, (line) => {
-        if (line.startsWith("[") || /error|failed|invalid/i.test(line))
+        if (line.startsWith("[") || /error|failed|invalid/i.test(line) || /scene/i.test(line))
           onProgress(line);
       });
     const flushDecode = drain(decode);

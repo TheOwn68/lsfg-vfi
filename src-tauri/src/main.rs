@@ -77,6 +77,8 @@ struct RunOptions {
     duration: f64,
     sequential: bool,
     gpu_decode: bool,
+    tmp_dir: String,
+    scene_detect: bool,
 }
 
 #[derive(Serialize)]
@@ -158,20 +160,25 @@ fn config_dll() -> Option<String> {
     None
 }
 
-fn clean_stale_shm() {
-    let Ok(entries) = fs::read_dir("/dev/shm") else { return };
+fn clean_stale_shm(extra: &str) {
+    let mut dirs = vec!["/dev/shm".to_string(), home().to_string_lossy().into_owned()];
+    if !extra.is_empty() {
+        dirs.push(extra.to_string());
+    }
     let now = std::time::SystemTime::now();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("lsfg-vfi-") || !name.ends_with(".raw") {
-            continue;
-        }
-        if let (Ok(meta), Ok(age)) = (
-            entry.metadata(),
-            now.duration_since(entry.metadata().and_then(|m| m.modified()).unwrap_or(now)),
-        ) {
-            if meta.is_file() && age > std::time::Duration::from_secs(30 * 60) {
-                let _ = fs::remove_file(entry.path());
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("lsfg-vfi-") || !name.ends_with(".raw") {
+                continue;
+            }
+            if let (Ok(meta), Ok(modified)) = (entry.metadata(), entry.metadata().and_then(|m| m.modified())) {
+                if let Ok(age) = now.duration_since(modified) {
+                    if meta.is_file() && age > std::time::Duration::from_secs(30 * 60) {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
             }
         }
     }
@@ -367,7 +374,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     };
     let scaled = interp_h != opts.height;
 
-    clean_stale_shm();
+    clean_stale_shm(&opts.tmp_dir);
     let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
     let input_bytes = frame_count * interp_w as u64 * interp_h as u64 * 4;
     let output_bytes = input_bytes * opts.multiplier as u64;
@@ -386,7 +393,13 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         let dir = if free > (input_bytes + output_bytes).saturating_mul(11) / 10 {
             PathBuf::from("/dev/shm")
         } else {
-            env::temp_dir()
+            // /tmp is often tmpfs with the same memory limit. Use the user's
+            // configured temp folder (default: home directory, a real disk).
+            if !opts.tmp_dir.is_empty() {
+                PathBuf::from(&opts.tmp_dir)
+            } else {
+                home()
+            }
         };
         let candidate_in = dir.join(format!("lsfg-vfi-in-{}.raw", tag));
         let candidate_in = candidate_in.to_string_lossy().into_owned();
@@ -467,16 +480,19 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         ]);
     } else {
         decode_args.extend([
-            "-v".into(), "error".into(),
+            "-v".into(), if opts.scene_detect { "info".into() } else { "error".into() },
             "-progress".into(), "pipe:2".into(), "-nostats".into(),
             "-y".into(), "-i".into(), opts.input.clone(),
         ]);
+        let mut filters: Vec<String> = Vec::new();
+        if opts.scene_detect { filters.push("scdet=threshold=0.4".into()); }
         if scaled {
-            decode_args.extend([
-                "-vf".into(), format!("scale={}:{}:flags={}",
-                    interp_w, interp_h,
-                    if interp_h <= 540 { "point" } else { "bicubic" }),
-            ]);
+            filters.push(format!("scale={}:{}:flags={}",
+                interp_w, interp_h,
+                if interp_h <= 540 { "point" } else { "bicubic" }));
+        }
+        if !filters.is_empty() {
+            decode_args.extend(["-vf".into(), filters.join(",")]);
         }
     }
     decode_args.extend([
