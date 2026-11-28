@@ -350,8 +350,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     clean_stale_shm();
     let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
     let input_bytes = frame_count * interp_w as u64 * interp_h as u64 * 4;
-    let output_bytes = frame_count * interp_w as u64 * interp_h as u64 * 3 / 2
-        * opts.multiplier as u64;
+    let output_bytes = input_bytes * opts.multiplier as u64;
     let free = shm_free();
     let eight_gib = 8u64 * 1024 * 1024 * 1024;
     // Pre-allocation catches real quota failures, so a small margin is enough.
@@ -453,7 +452,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     }
     encode_args.extend([
         "-f".into(), "rawvideo".into(),
-        "-pix_fmt".into(), "nv12".into(),
+        "-pix_fmt".into(), "rgba".into(),
         "-s".into(), format!("{}x{}", interp_w, interp_h),
         "-r".into(), format!("{}", target_fps),
         "-i".into(), if !shm_out.is_empty() { shm_out.clone() } else { "-".into() },
@@ -469,7 +468,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     };
     if opts.vaapi {
         encode_args.extend([
-            "-vf".into(), format!("{}hwupload", upscale),
+            "-vf".into(), format!("{}format=nv12,hwupload", upscale),
             "-c:v".into(), "h264_vaapi".into(),
             "-qp".into(), "20".into(),
         ]);
