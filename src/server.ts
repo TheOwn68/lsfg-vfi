@@ -83,6 +83,7 @@ const server = Bun.serve({
           sceneDetect: body.sceneDetect === true,
           bigPipes: body.bigPipes === true,
           lowMem: body.lowMem === true,
+          parallel: body.parallel === true,
         };
 
         if (!opts.input || !opts.output) return json({ error: "input and output required" }, 400);

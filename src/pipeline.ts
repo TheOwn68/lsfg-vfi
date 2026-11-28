@@ -29,6 +29,7 @@ export interface RunOptions {
   sceneDetect: boolean;
   bigPipes: boolean;
   lowMem: boolean;
+  parallel: boolean;
 }
 
 export function scaledSize(width: number, height: number, targetHeight: number) {
@@ -280,8 +281,8 @@ export function runPipeline(
   const inputShm = opts.shm && !fullShm && free > inputBytes * 2;
   let shmIn = "";
   let shmOut = "";
-  if (fullShm || inputShm || sequentialFull) {
-    let dir = shmDir(sequentialFull && free <= (inputBytes + outputBytes) * 1.1);
+  let dir = shmDir(sequentialFull && free <= (inputBytes + outputBytes) * 1.1);
+  if (fullShm || inputShm || sequentialFull || opts.parallel) {
     if (opts.tmpDir && (sequentialFull || !dir.startsWith("/dev/shm"))) {
       dir = opts.tmpDir;
       try { mkdirSync(dir, { recursive: true }); } catch { /* ignore */ }
@@ -326,6 +327,78 @@ export function runPipeline(
     if (shmIn) { try { unlinkSync(shmIn); } catch { /* ignore */ } }
     if (shmOut) { try { unlinkSync(shmOut); } catch { /* ignore */ } }
   };
+
+  if (opts.parallel && shmIn) {
+    return new Promise((resolve, reject) => {
+      const statLine = (line: string) =>
+        line.startsWith("[") || /error|failed|invalid/i.test(line);
+      const wait = (proc: ChildProcess, prefix: string): Promise<void> =>
+        new Promise((res, rej) => {
+          const flush = collectStderr(proc, (line) => {
+            if (prefix.startsWith("bridge") && line.trim()) onProgress(line);
+            else if (statLine(line)) onProgress(`${prefix}: ${line}`);
+          });
+          proc.on("error", (e) => { flush(); rej(new Error(`${prefix}: ${e.message}`)); });
+          proc.on("close", (code) => {
+            flush();
+            if (code === 0) res();
+            else rej(new Error(`${prefix} exited with ${code}`));
+          });
+        });
+
+      void (async () => {
+        try {
+          onProgress("parallel: 2 lsfg instances on split frame ranges");
+          // Decode into the shared input file first (fast), then both bridges
+          // generate concurrently from their own ranges of that file.
+          const decode = spawn(opts.ffmpeg, decodeArgs, { stdio: ["ignore", "ignore", "pipe"] });
+          onProcess?.(decode);
+          const dflush = collectStderr(decode, (line) => { if (statLine(line)) onProgress(`decode: ${line}`); });
+          const dcode = await new Promise<number>((res, rej) => {
+            decode.on("error", (e) => rej(new Error(`decode: ${e.message}`)));
+            decode.on("close", (c) => { dflush(); res(c); });
+          });
+          if (dcode !== 0) throw new Error(`decode exited with ${dcode}`);
+
+          const frameBytes = interp.width * interp.height * 4;
+          const tag = `${process.pid}-p`;
+          const out1 = join(dir, `lsfg-vfi-p1-${tag}.raw`);
+          const out2 = join(dir, `lsfg-vfi-p2-${tag}.raw`);
+          const half = Math.floor(frameCount / 2);
+          for (const [f, frames] of [[out1, half], [out2, frameCount - half]] as const) {
+            const fd = openSync(f, "w");
+            truncateSync(fd, frames * opts.multiplier * frameBytes);
+            closeSync(fd);
+          }
+
+          const mkArgs = (out: string, offset: number, count: number) => [
+            "--dll", opts.dll,
+            "--width", String(interp.width), "--height", String(interp.height),
+            "--flow", String(opts.flow), "--multiplier", String(opts.multiplier),
+            opts.performance ? "--performance" : "--no-performance",
+            opts.fp16 ? "--fp16" : "--no-fp16",
+            "--shm-in", shmIn, "--shm-out", out,
+            "--frame-count", String(count), "--frame-offset", String(offset),
+          ];
+          const b1 = spawn(opts.bridge, mkArgs(out1, 0, half), { stdio: ["ignore", "ignore", "pipe"] });
+          const b2 = spawn(opts.bridge, mkArgs(out2, half, frameCount - half), { stdio: ["ignore", "ignore", "pipe"] });
+          onProcess?.(b1); onProcess?.(b2);
+          await Promise.all([wait(b1, "bridge-1"), wait(b2, "bridge-2")]);
+
+          const merged = `concat:${out1}|${out2}`;
+          const inPos = encodeArgs.indexOf("-i");
+          encodeArgs[inPos + 1] = merged;
+          await wait(spawn(opts.ffmpeg, encodeArgs, { stdio: ["ignore", "ignore", "pipe"] }), "encode");
+          for (const f of [out1, out2]) { try { unlinkSync(f); } catch { /* ignore */ } }
+          cleanup();
+          resolve();
+        } catch (e) {
+          cleanup();
+          reject(e instanceof Error ? e : new Error(String(e)));
+        }
+      })();
+    });
+  }
 
   if (shmOut) {
     return new Promise((resolve, reject) => {
