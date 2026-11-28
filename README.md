@@ -117,6 +117,8 @@ Measured on an **Intel Core i5-8265U / UHD 620** (integrated GPU), 10-second 24 
 | 720p (1280×720) | 4.5 s (53 fps) | **4.6 s** |
 | 1080p (1920×1080) | 9.7 s (25 fps) | **9.8 s** |
 
+**Long clip (stress test):** a 10-minute 480p 25 fps clip at 2× completed in **2.6 minutes** — 15,040 input frames → 30,080 output frames at a sustained **~95 fps**, with duration preserved and no truncation. Performance scales linearly; there is no slowdown or memory growth over long runs.
+
 With **Auto** mode (default), a 1080p source is generated at 720p and upscaled back — roughly 4.6 s total instead of 9.8 s, at some softness cost. On this GPU the UHD 620 runs frame generation well above real-time for 24 fps sources at every resolution tested.
 
 Your numbers will vary with CPU, RAM pressure, and what else is running — close browsers/Steam before long jobs.
