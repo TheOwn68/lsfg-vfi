@@ -293,7 +293,11 @@ fn read_stderr(child: &mut Child, job: Arc<Mutex<Job>>, prefix: &str) {
         thread::spawn(move || {
             let reader = io::BufReader::new(stderr);
             for line in reader.lines().flatten() {
-                if !line.trim().is_empty() {
+                let line = line.trim();
+                let useful = line.starts_with('[')
+                    || line.starts_with("frame=")
+                    || line.starts_with("progress=");
+                if useful && !line.is_empty() {
                     Job::push(&job, format!("{}: {}", prefix, line));
                 }
             }
@@ -333,7 +337,10 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         let tag = format!("{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis());
-        format!("/dev/shm/lsfg-vfi-in-{}.raw", tag)
+        let path = format!("/dev/shm/lsfg-vfi-in-{}.raw", tag);
+        // Create it now so the bridge can open it while the decoder writes.
+        let _ = fs::File::create(&path);
+        path
     } else {
         String::new()
     };
@@ -366,7 +373,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     let mut decode_args: Vec<String> = vec![
         "-v".into(), "error".into(),
         "-progress".into(), "pipe:2".into(), "-nostats".into(),
-        "-i".into(), opts.input.clone(),
+        "-y".into(), "-i".into(), opts.input.clone(),
     ];
     if scaled {
         decode_args.extend([

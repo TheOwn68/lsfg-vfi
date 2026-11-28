@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, statfsSync, unlinkSync } from "node:fs";
+import { existsSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -151,6 +151,7 @@ export function runPipeline(
     "-progress",
     "pipe:2",
     "-nostats",
+    "-y",
     "-i",
     opts.input,
     ...(interp.height !== opts.height
@@ -227,6 +228,7 @@ export function runPipeline(
     const dir = shmDir();
     const tag = `${process.pid}-${Date.now()}`;
     shmIn = join(dir, `lsfg-vfi-in-${tag}.raw`);
+    writeFileSync(shmIn, "");
     onProgress(`shared-memory input (${(inputBytes / 1048576).toFixed(0)} MB, ${(free / 1048576).toFixed(0)} MB free)`);
     decodeArgs[decodeArgs.length - 1] = shmIn;
     bridgeArgs.push("--shm-in", shmIn, "--frame-count", String(frameCount));
@@ -240,7 +242,10 @@ export function runPipeline(
     return new Promise((resolve, reject) => {
       const wait = (proc: ChildProcess, prefix: string): Promise<void> =>
         new Promise((res, rej) => {
-          const flush = collectStderr(proc, (line) => onProgress(`${prefix}: ${line}`));
+          const flush = collectStderr(proc, (line) => {
+            if (/^(frame|progress)=/.test(line) || line.startsWith("["))
+              onProgress(`${prefix}: ${line}`);
+          });
           proc.on("error", (e) => { flush(); rej(new Error(`${prefix}: ${e.message}`)); });
           proc.on("close", (code) => {
             flush();
@@ -284,9 +289,15 @@ export function runPipeline(
     onProcess?.(bridge);
     onProcess?.(encode);
 
-    const flushDecode = collectStderr(decode, (line) => onProgress(`decode: ${line}`));
+    const statLine = (line: string) =>
+      /^(frame|progress)=/.test(line) || line.startsWith("[");
+    const flushDecode = collectStderr(decode, (line) => {
+      if (statLine(line)) onProgress(`decode: ${line}`);
+    });
     const flushBridge = collectStderr(bridge, (line) => onProgress(line));
-    const flushEncode = collectStderr(encode, (line) => onProgress(`encode: ${line}`));
+    const flushEncode = collectStderr(encode, (line) => {
+      if (statLine(line)) onProgress(`encode: ${line}`);
+    });
 
     decode.stdout!.pipe(bridge.stdin!);
     bridge.stdout!.pipe(encode.stdin!);
