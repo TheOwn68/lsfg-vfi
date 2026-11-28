@@ -153,6 +153,7 @@
       <div class="field">
         <label>Interpolation resolution</label>
         <select id="interpHeight">
+          <option value="auto" selected>Auto — downscale for speed, upscale output</option>
           <option value="0">Full (best quality)</option>
           <option value="720">720p (faster, softer)</option>
           <option value="480">480p (fastest, softest)</option>
@@ -261,6 +262,9 @@ function updateFpsPreview() {
   for (const opt of $("multiplier").options) {
     opt.textContent = `${opt.value}× frames → ${(probedInfo.fps * Number(opt.value)).toFixed(1)} fps`;
   }
+  if ($("interpHeight").value === "auto" && probedInfo.height > 720) {
+    $("probeInfo").textContent += " · auto-generating at 720p";
+  }
   $("probeInfo").textContent =
     `${probedInfo.width}×${probedInfo.height} · ${probedInfo.fps.toFixed(2)} fps · ${probedInfo.duration.toFixed(1)}s → ${(probedInfo.fps * m).toFixed(1)} fps output`;
 }
@@ -360,7 +364,11 @@ $("run").addEventListener("click", async () => {
       fp16: $("fp16").checked,
       audio: $("audio").checked,
       vaapi: $("vaapi").checked,
-      interpHeight: Number($("interpHeight").value) || 0,
+      interpHeight: (() => {
+        const v = $("interpHeight").value;
+        if (v === "auto") return probedInfo && probedInfo.height > 720 ? 720 : 0;
+        return Number(v) || 0;
+      })(),
       shm: $("shm").checked,
       sequential: $("sequential").checked,
       duration: probedInfo?.duration || 0,

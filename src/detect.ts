@@ -68,8 +68,8 @@ function vaapiWorks(ffmpeg: string | null): boolean {
       [
         "-v", "error",
         "-init_hw_device", `vaapi=va:${node}`,
-        "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1",
-        "-frames:v", "1", "-f", "null", "-",
+        "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=1",
+        "-frames:v", "1", "-vf", "format=nv12,hwupload", "-f", "null", "-",
       ],
       { input: "", timeout: 3000, stdio: ["pipe", "ignore", "ignore"] }
     );

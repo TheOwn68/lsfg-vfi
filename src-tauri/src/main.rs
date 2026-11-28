@@ -199,8 +199,8 @@ fn vaapi_works(ffmpeg: &Option<String>) -> bool {
             .args([
                 "-v", "error",
                 "-init_hw_device", &device,
-                "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1",
-                "-frames:v", "1", "-f", "null", "-",
+                "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=1",
+                "-frames:v", "1", "-vf", "format=nv12,hwupload", "-f", "null", "-",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
