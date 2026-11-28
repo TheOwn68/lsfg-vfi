@@ -28,7 +28,9 @@ impl Job {
     fn push(job: &Arc<Mutex<Self>>, text: String) {
         if let Ok(mut job) = job.lock() {
             job.lines.push(text);
-            if job.lines.len() > 300 {
+            // Keep all lines so the GUI can track progress by index on long
+            // videos (a 10-min clip produces thousands of progress lines).
+            if job.lines.len() > 100000 {
                 job.lines.remove(0);
             }
         }

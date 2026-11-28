@@ -94,7 +94,9 @@ const server = Bun.serve({
           opts,
           (line) => {
             job.lines.push(line);
-            if (job.lines.length > 300) job.lines.shift();
+            // Keep all lines so the GUI can track progress by index for
+            // long videos (a 10-min clip produces thousands of lines).
+            if (job.lines.length > 100000) job.lines.shift();
           },
           (proc) => job.processes.push(proc)
         )
