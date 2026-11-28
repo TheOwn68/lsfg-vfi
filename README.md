@@ -107,6 +107,20 @@ For development you can also run the local web GUI:
 bun src/server.ts    # http://127.0.0.1:31340
 ```
 
+## Performance example
+
+Measured on an **Intel Core i5-8265U / UHD 620** (integrated GPU), 10-second 24 fps clip, **2× multiplier**, flow 0.5, performance mode ON, FP16 OFF, piped pipeline with VA-API encode:
+
+| Source resolution | Bridge generation | Total wall time |
+|---|---|---|
+| 480p (854×480) | 2.5 s (96 fps) | **2.5 s** |
+| 720p (1280×720) | 4.5 s (53 fps) | **4.6 s** |
+| 1080p (1920×1080) | 9.7 s (25 fps) | **9.8 s** |
+
+With **Auto** mode (default), a 1080p source is generated at 720p and upscaled back — roughly 4.6 s total instead of 9.8 s, at some softness cost. On this GPU the UHD 620 runs frame generation well above real-time for 24 fps sources at every resolution tested.
+
+Your numbers will vary with CPU, RAM pressure, and what else is running — close browsers/Steam before long jobs.
+
 ## Settings
 
 - **Multiplier**: 2×–8× generated frames per source frame
