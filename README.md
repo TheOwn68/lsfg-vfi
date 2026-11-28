@@ -13,7 +13,7 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 ## Requirements
 
 - FFmpeg + ffprobe with `h264_vaapi`
-- Vulkan + Vulkan-Hpp (headers vendored, patched for header version >= 350)
+- Vulkan 1.3+ + Vulkan-Hpp (headers vendored, patched for header version >= 350)
 - G++ with C++20 + LTO, plus webkit2gtk-4.1 (Tauri)
 - Bun and Node package manager for the Tauri CLI
 - Rust toolchain (for the native app)
