@@ -130,7 +130,10 @@
     </div>
     <div class="field">
       <label>Temp folder (large temp files, default: home)</label>
-      <input type="text" id="tmpDir" placeholder="default (home directory)" />
+      <div class="browse">
+        <input type="text" id="tmpDir" placeholder="default (home directory)" />
+        <button id="pickTmp">Choose folder</button>
+      </div>
       <div class="hint">Used when shared memory is too small for the job</div>
     </div>
     <div class="row3">
@@ -329,6 +332,10 @@ $("pickFolder").addEventListener("click", async () => {
     try { localStorage.setItem(LAST_FOLDER_KEY, p.path); } catch { /* ignore */ }
     updateOutputHint();
   }
+});
+$("pickTmp").addEventListener("click", async () => {
+  const p = await api("/api/pick-folder", {});
+  if (p.path) $("tmpDir").value = p.path;
 });
 $("clear").addEventListener("click", () => ($("log").textContent = ""));
 
