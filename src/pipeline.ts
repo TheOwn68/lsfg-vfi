@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, statfsSync, truncateSync, unlinkSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, statfsSync, statSync, truncateSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -102,6 +102,25 @@ function shmAvailable(): number {
     }
   }
   return 0;
+}
+
+function cleanStaleShm() {
+  for (const dir of ["/dev/shm", tmpdir()]) {
+    try {
+      for (const name of readdirSync(dir)) {
+        if (!name.startsWith("lsfg-vfi-") || !name.endsWith(".raw")) continue;
+        const path = join(dir, name);
+        try {
+          if (Date.now() - statSync(path).mtimeMs > 30 * 60 * 1000)
+            unlinkSync(path);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function shmDir(): string {
@@ -218,6 +237,7 @@ export function runPipeline(
   // instead of two 8 MB pipe copies. Guarded by available shm space.
   // Shared memory is used for the DECODE side only: the output stream stays
   // a pipe so memory use is bounded regardless of multiplier or clip length.
+  cleanStaleShm();
   const frameCount = Math.max(1, Math.round(opts.duration * opts.fps));
   const frameBytes = interp.width * interp.height * 4;
   const inputBytes = frameCount * frameBytes;
@@ -241,12 +261,19 @@ export function runPipeline(
     try {
       // Pre-allocate so a quota/tmpfs limit fails here, not midway through
       // the decode with a confusing "Disk quota exceeded".
-      truncateSync(candidateIn, inputBytes);
-      if (candidateOut) truncateSync(candidateOut, outputBytes);
+      const fdIn = openSync(candidateIn, "w");
+      truncateSync(fdIn, inputBytes);
+      closeSync(fdIn);
+      if (candidateOut) {
+        const fdOut = openSync(candidateOut, "w");
+        truncateSync(fdOut, outputBytes);
+        closeSync(fdOut);
+      }
       allocated = true;
-    } catch {
+    } catch (e) {
       try { unlinkSync(candidateIn); } catch { /* ignore */ }
       try { if (candidateOut) unlinkSync(candidateOut); } catch { /* ignore */ }
+      onProgress(`shm allocation failed: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (allocated) {
       shmIn = candidateIn;

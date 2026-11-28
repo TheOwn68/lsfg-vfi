@@ -144,6 +144,25 @@ fn config_dll() -> Option<String> {
     None
 }
 
+fn clean_stale_shm() {
+    let Ok(entries) = fs::read_dir("/dev/shm") else { return };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("lsfg-vfi-") || !name.ends_with(".raw") {
+            continue;
+        }
+        if let (Ok(meta), Ok(age)) = (
+            entry.metadata(),
+            now.duration_since(entry.metadata().and_then(|m| m.modified()).unwrap_or(now)),
+        ) {
+            if meta.is_file() && age > std::time::Duration::from_secs(30 * 60) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 fn shm_free() -> u64 {
     unsafe {
         let mut stat: libc::statfs = std::mem::zeroed();
@@ -328,6 +347,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     };
     let scaled = interp_h != opts.height;
 
+    clean_stale_shm();
     let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
     let input_bytes = frame_count * interp_w as u64 * interp_h as u64 * 4;
     let output_bytes = input_bytes * opts.multiplier as u64;
