@@ -111,7 +111,7 @@ bun src/server.ts    # http://127.0.0.1:31340
 
 - **Multiplier**: 2×–8× generated frames per source frame
 - **Interpolation resolution**: Full, 720p, or 480p. Lower resolutions are much faster (lsfg generates ~95 fps at 720p vs ~48 at 1080p) and the output is upscaled back to the source resolution — softer, but a good speed/quality trade
-- **Shared memory**: frames pass through `/dev/shm` and are mapped into the bridge instead of being copied through pipes (~1.5× faster). Automatically falls back to pipes if free shared memory is insufficient for the job
+- **Shared memory (experimental)**: frames pass through `/dev/shm` instead of pipes. It makes the bridge stage faster but runs decode → bridge → encode sequentially, so total wall-clock time is usually **worse** than the default piped concurrent pipeline. Off by default; only enable if you have a specific reason. Automatically falls back if tmpfs allocation fails
 - **Flow scale**: 0.25–1.0 (0.5 is a good default)
 - **Performance mode**: ON: on Intel iGPUs it is the difference between ~4 fps and ~100 fps
 - **FP16**: OFF: crashes on Intel UHD 620
