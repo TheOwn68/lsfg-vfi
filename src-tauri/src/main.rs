@@ -331,8 +331,11 @@ fn read_stderr(child: &mut Child, job: Arc<Mutex<Job>>, prefix: &str) {
             let reader = io::BufReader::new(stderr);
             for line in reader.lines().flatten() {
                 let line = line.trim();
-                // Only generation (bridge) progress is shown to the user.
-                if prefix == "bridge" && !line.is_empty() {
+                // Generation progress plus any ffmpeg errors; hide frame stats.
+                let is_error = line.starts_with('[')
+                    || line.to_lowercase().contains("error")
+                    || line.to_lowercase().contains("failed");
+                if !line.is_empty() && (prefix == "bridge" || is_error) {
                     Job::push(&job, line.to_string());
                 }
             }

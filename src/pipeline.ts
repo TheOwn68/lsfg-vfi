@@ -309,7 +309,8 @@ export function runPipeline(
       const wait = (proc: ChildProcess, prefix: string): Promise<void> =>
         new Promise((res, rej) => {
           const flush = collectStderr(proc, (line) => {
-            if (prefix === "bridge" && (line.startsWith("[") || line.trim()))
+            if (prefix === "bridge" && line.trim()) onProgress(line);
+            else if (prefix !== "bridge" && (line.startsWith("[") || /error|failed|invalid/i.test(line)))
               onProgress(line);
           });
           proc.on("error", (e) => { flush(); rej(new Error(`${prefix}: ${e.message}`)); });
@@ -350,6 +351,8 @@ export function runPipeline(
         new Promise((res, rej) => {
           const flush = collectStderr(proc, (line) => {
             if (prefix === "bridge" && line.trim()) onProgress(line);
+            else if (prefix !== "bridge" && (line.startsWith("[") || /error|failed|invalid/i.test(line)))
+              onProgress(line);
           });
           proc.on("error", (e) => { flush(); rej(new Error(`${prefix}: ${e.message}`)); });
           proc.on("close", (code) => {
