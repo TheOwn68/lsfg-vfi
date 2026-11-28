@@ -553,8 +553,35 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
             }
         };
         let result = (|| -> Result<(), String> {
-            run_seq(&opts.ffmpeg, &decode_args, "decode")?;
-            run_seq(&opts.bridge, &bridge_args, "bridge")?;
+            if opts.sequential {
+                run_seq(&opts.ffmpeg, &decode_args, "decode")?;
+                run_seq(&opts.bridge, &bridge_args, "bridge")?;
+            } else {
+                // Decode and generate overlap: the bridge polls the shared
+                // input file and starts on each frame as it is written.
+                let mut decode = Command::new(&opts.ffmpeg)
+                    .args(&decode_args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("decode: {}", e))?;
+                let mut bridge = Command::new(&opts.bridge)
+                    .args(&bridge_args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("bridge: {}", e))?;
+                let dstatus = decode.wait().map_err(|e| e.to_string())?;
+                let bstatus = bridge.wait().map_err(|e| e.to_string())?;
+                if !dstatus.success() {
+                    return Err(format!("decode exited with {}", dstatus));
+                }
+                if !bstatus.success() {
+                    return Err(format!("bridge exited with {}", bstatus));
+                }
+            }
             run_seq(&opts.ffmpeg, &encode_args, "encode")?;
             Ok(())
         })();

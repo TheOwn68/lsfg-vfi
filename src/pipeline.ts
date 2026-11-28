@@ -334,13 +334,22 @@ export function runPipeline(
           // The encoder reads the completed output file after the bridge exits.
           const inPos = encodeArgs.indexOf("-i");
           encodeArgs[inPos + 1] = shmOut;
-          const run = (cmd: string, args: string[], prefix: string) => {
-            const proc = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
+          const run = (cmd: string, args: string[], prefix: string, stdio?: ChildProcess["stdio"]) => {
+            const proc = spawn(cmd, args, { stdio: stdio ?? ["ignore", "ignore", "pipe"] });
             onProcess?.(proc);
             return wait(proc, prefix);
           };
-          await run(opts.ffmpeg, decodeArgs, "decode");
-          await run(opts.bridge, bridgeArgs, "bridge");
+          if (sequentialFull) {
+            await run(opts.ffmpeg, decodeArgs, "decode");
+            await run(opts.bridge, bridgeArgs, "bridge");
+          } else {
+            // Decode and generate overlap: the bridge polls the shared input
+            // file and starts on each frame as the decoder writes it.
+            await Promise.all([
+              run(opts.ffmpeg, decodeArgs, "decode"),
+              run(opts.bridge, bridgeArgs, "bridge"),
+            ]);
+          }
           await run(opts.ffmpeg, encodeArgs, "encode");
           cleanup();
           resolve();
