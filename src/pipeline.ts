@@ -27,6 +27,8 @@ export interface RunOptions {
   gpuDecode: boolean;
   tmpDir: string;
   sceneDetect: boolean;
+  bigPipes: boolean;
+  lowMem: boolean;
 }
 
 export function scaledSize(width: number, height: number, targetHeight: number) {
@@ -170,6 +172,7 @@ export function runPipeline(
     String(opts.multiplier),
     opts.performance ? "--performance" : "--no-performance",
     opts.fp16 ? "--fp16" : "--no-fp16",
+    ...(opts.bigPipes ? ["--big-pipes"] : []),
     ...(opts.gpu ? ["--gpu", opts.gpu] : []),
   ];
 
@@ -236,6 +239,7 @@ export function runPipeline(
           "h264_vaapi",
           "-qp",
           "20",
+          ...(opts.lowMem ? ["-low_power", "1"] : []),
         ]
       : [
           "-vf",

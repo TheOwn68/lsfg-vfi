@@ -81,6 +81,8 @@ const server = Bun.serve({
           gpuDecode: body.gpuDecode === true,
           tmpDir: String(body.tmpDir ?? ""),
           sceneDetect: body.sceneDetect === true,
+          bigPipes: body.bigPipes === true,
+          lowMem: body.lowMem === true,
         };
 
         if (!opts.input || !opts.output) return json({ error: "input and output required" }, 400);

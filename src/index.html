@@ -187,6 +187,8 @@
       <label class="toggle"><input type="checkbox" id="sequential" /> Sequential: decode all → generate all → encode all</label>
       <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale (VA-API)</label>
       <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection (log cuts)</label>
+      <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers (RAM permitting)</label>
+      <label class="toggle"><input type="checkbox" id="lowMem" /> Low-memory encode (less VA-API RAM)</label>
       <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
     </div>
     <div class="field" id="gpuField" style="display:none;margin-top:12px">
@@ -257,6 +259,7 @@ async function loadDetect() {
   $("lsfgsrc").value = detected.lsfgSrc || "";
   $("bridge").value = detected.bridge || "";
   $("vaapi").checked = detected.vaapi === true;
+  $("lowMem").checked = detected.lowMem === true;
   $("checks").innerHTML =
     check(`DLL ${detected.dll ? "found" : "missing"}`, !!detected.dll) +
     check(`bridge ${detected.bridge ? "built" : "not built"}`, !!detected.bridge, true) +
@@ -388,6 +391,8 @@ $("run").addEventListener("click", async () => {
       sequential: $("sequential").checked,
       gpuDecode: $("gpuDecode").checked,
       sceneDetect: $("sceneDetect").checked,
+      bigPipes: $("bigPipes").checked,
+      lowMem: $("lowMem").checked,
       tmpDir: $("tmpDir").value.trim(),
       duration: probedInfo?.duration || 0,
       gpu: $("gpuOverride").checked ? $("gpu").value.trim() : "",

@@ -54,6 +54,7 @@ struct Detected {
     ffprobe: Option<String>,
     gpu: String,
     vaapi: bool,
+    low_mem: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +82,8 @@ struct RunOptions {
     gpu_decode: bool,
     tmp_dir: String,
     scene_detect: bool,
+    big_pipes: bool,
+    low_mem: bool,
 }
 
 #[derive(Serialize)]
@@ -296,6 +299,11 @@ fn detect(app: tauri::AppHandle) -> Detected {
         ffprobe: which("ffprobe"),
         gpu: env::var("LSFG_GPU").unwrap_or_default(),
         vaapi: vaapi_works(&which("ffmpeg")),
+        low_mem: fs::read_to_string("/proc/meminfo").ok().and_then(|text| {
+            text.lines().find(|l| l.starts_with("MemAvailable:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+        }).map(|kb| kb < 4 * 1024 * 1024).unwrap_or(false),
     };
     debug_log(&format!(
         "detect: dll={:?} bridge={:?} ffmpeg={:?}",
@@ -453,6 +461,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         if opts.performance { "--performance".into() } else { "--no-performance".into() },
         if opts.fp16 { "--fp16".into() } else { "--no-fp16".into() },
     ];
+    if opts.big_pipes { bridge_args.push("--big-pipes".into()); }
     if !opts.gpu.is_empty() {
         bridge_args.push("--gpu".into());
         bridge_args.push(opts.gpu.clone());
@@ -534,6 +543,9 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
             "-c:v".into(), "h264_vaapi".into(),
             "-qp".into(), "20".into(),
         ]);
+        if opts.low_mem {
+            encode_args.extend(["-low_power".into(), "1".into()]);
+        }
     } else {
         encode_args.extend([
             "-vf".into(), format!("{}format=yuv420p", upscale),

@@ -27,6 +27,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifndef F_SETPIPE_SZ
+#define F_SETPIPE_SZ 1031
+#endif
+#ifndef F_GETPIPE_SZ
+#define F_GETPIPE_SZ 1032
+#endif
+
 #include "lsfg-vk-helper/vkhelper.hpp"
 
 namespace {
@@ -34,6 +41,7 @@ namespace {
 struct Options {
     std::string dll;
     std::string gpu;
+    bool bigPipes{false};
     std::string shmIn;
     std::string shmOut;
     uint64_t frameCount = 0;
@@ -59,6 +67,7 @@ Options parseArgs(int argc, char** argv) {
         };
         if (arg == "--dll") opts.dll = needsValue("--dll");
         else if (arg == "--gpu") opts.gpu = needsValue("--gpu");
+        else if (arg == "--big-pipes") opts.bigPipes = true;
         else if (arg == "--shm-in") opts.shmIn = needsValue("--shm-in");
         else if (arg == "--shm-out") opts.shmOut = needsValue("--shm-out");
         else if (arg == "--frame-count") opts.frameCount = std::stoull(needsValue("--frame-count"));
@@ -374,6 +383,45 @@ int main(int argc, char** argv) {
 
         uint64_t frameIndex{0};
         const auto start{std::chrono::steady_clock::now()};
+
+        bool useBigPipes{opts.bigPipes};
+        if (useBigPipes) {
+            // Low-RAM guard: skip if less than 256 MB available.
+            bool lowRam{false};
+            if (std::ifstream mem{"/proc/meminfo"}) {
+                std::string key;
+                long kb{0};
+                while (mem >> key) {
+                    if (key == "MemAvailable:") {
+                        mem >> kb;
+                        lowRam = kb < 256 * 1024;
+                        break;
+                    }
+                    std::string rest;
+                    std::getline(mem, rest);
+                }
+            }
+            if (lowRam) {
+                std::cerr << "[bridge] low RAM — skipping large pipe buffers\n";
+                useBigPipes = false;
+            }
+        }
+        if (useBigPipes) {
+            // Ask the kernel for the largest pipe buffers it allows. Unprivileged
+            // users are typically capped at /proc/sys/fs/pipe-max-size (1 MiB).
+            constexpr int sizes[] = {8 * 1024 * 1024, 4 * 1024 * 1024,
+                                     2 * 1024 * 1024, 1024 * 1024};
+            for (int fd : {STDIN_FILENO, STDOUT_FILENO}) {
+                for (int size : sizes) {
+                    if (::fcntl(fd, F_SETPIPE_SZ, size) >= 0) break;
+                }
+            }
+            const int inSize{::fcntl(STDIN_FILENO, F_GETPIPE_SZ)};
+            const int outSize{::fcntl(STDOUT_FILENO, F_GETPIPE_SZ)};
+            std::cerr << "[bridge] pipe buffers: in "
+                      << (inSize > 0 ? inSize / 1024 : 0) << " KB, out "
+                      << (outSize > 0 ? outSize / 1024 : 0) << " KB\n";
+        }
 
         using Clock = std::chrono::steady_clock;
         using Ms = std::chrono::duration<double, std::milli>;

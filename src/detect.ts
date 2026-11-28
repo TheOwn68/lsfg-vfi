@@ -12,6 +12,7 @@ export interface Detected {
   ffprobe: string | null;
   gpu: string;
   vaapi: boolean;
+  lowMem: boolean;
 }
 
 const home = homedir();
@@ -125,5 +126,12 @@ export function detect(projectRoot: string): Detected {
     ffprobe: which("ffprobe"),
     gpu: process.env.LSFG_GPU ?? "",
     vaapi: vaapiWorks(which("ffmpeg")),
+    lowMem: (() => {
+      try {
+        const text = readFileSync("/proc/meminfo", "utf8");
+        const m = text.match(/MemAvailable:\s*(\d+)/);
+        return !!m && Number(m[1]) < 4 * 1024 * 1024;
+      } catch { return false; }
+    })(),
   };
 }
