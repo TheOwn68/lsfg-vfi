@@ -878,7 +878,14 @@ fn bench_one(opts: &BenchOptions, height: u32, flow: f64, low_mem: bool,
 }
 
 #[tauri::command]
-fn benchmark(opts: BenchOptions) -> Result<Vec<BenchResult>, String> {
+async fn benchmark(opts: BenchOptions) -> Result<Vec<BenchResult>, String> {
+    // The sweep spawns ffmpeg/bridge and waits tens of seconds — keep it off
+    // the UI thread so the window stays responsive while it runs.
+    tauri::async_runtime::spawn_blocking(move || benchmark_blocking(opts)).await
+        .map_err(|e| e.to_string())?
+}
+
+fn benchmark_blocking(opts: BenchOptions) -> Result<Vec<BenchResult>, String> {
     for (name, path) in [
         ("input", opts.input.as_str()),
         ("DLL", opts.dll.as_str()),
@@ -937,7 +944,7 @@ mod bench_tests {
             width: 1920, height: 1080, fps: 24.0, multiplier: 2,
             tier: "balanced".into(), seconds: 1.0,
         };
-        let rows = benchmark(opts).expect("benchmark failed");
+        let rows = benchmark_blocking(opts).expect("benchmark failed");
         assert!(!rows.is_empty(), "no eligible configs");
         assert!(rows[0].fps > 0.0, "zero fps");
         println!("best: {}p flow={} lowMem={} fps={:.1}",
