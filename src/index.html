@@ -553,7 +553,8 @@ $("bench").addEventListener("click", async () => {
   box.textContent = "Working…";
 
   try {
-    const rows = await api("/api/benchmark", { opts: {
+    // api() already wraps the body as { opts: body } for Tauri invoke.
+    const rows = await api("/api/benchmark", {
       input, width, height, fps,
       dll: $("dll").value.trim() || detected?.dll || "",
       bridge: $("bridge").value.trim() || detected?.bridge || "",
@@ -561,7 +562,7 @@ $("bench").addEventListener("click", async () => {
       multiplier: Number($("multiplier").value) || 2,
       tier: $("benchTier").value,
       seconds: 3,
-    } });
+    });
     const lines = ["  interp   flow   lowMem    fps     time"];
     for (const r of rows) {
       lines.push(
