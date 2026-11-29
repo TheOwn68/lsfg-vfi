@@ -20,33 +20,49 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/lsfg-vfi"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUN="$HOME/.bun/bin/bun"
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
-# The script is also shipped standalone as a release asset. In that case
-# there is no package.json beside it, so fetch the repo first.
-if [ ! -f "$ROOT/package.json" ]; then
+# Find the source root. The script ships two ways:
+#   - in the repo at scripts/install.sh  → repo root is the parent folder
+#   - standalone release asset          → fetch the repo into the cache
+# Detect by the presence of the Makefile (what `make` actually needs), not by
+# package.json alone — a stray package.json in a parent folder must not make
+# us treat a random directory as the repo root (issue #9).
+ROOT=""
+if [ -f "$SCRIPT_DIR/Makefile" ] && [ -f "$SCRIPT_DIR/package.json" ]; then
+  ROOT="$SCRIPT_DIR"
+elif [ -f "$SCRIPT_DIR/../Makefile" ] && [ -f "$SCRIPT_DIR/../package.json" ]; then
+  ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
+
+if [ -z "$ROOT" ]; then
   REPO_DIR="$CACHE/lsfg-vfi"
   if [ "$CHECK_ONLY" = 1 ]; then
     echo "Standalone installer detected; full run will fetch source into $REPO_DIR"
   else
-    if [ ! -f "$REPO_DIR/package.json" ]; then
-      mkdir -p "$CACHE"
-      echo "Standalone installer: fetching lsfg-vfi source into $REPO_DIR"
-      git clone --depth 1 https://github.com/TheOwn68/lsfg-vfi.git "$REPO_DIR"
-    elif [ -f "$REPO_DIR/Makefile" ]; then
+    mkdir -p "$CACHE"
+    if [ -f "$REPO_DIR/Makefile" ]; then
       echo "Updating cached lsfg-vfi source"
       git -C "$REPO_DIR" pull --ff-only 2>/dev/null || true
     else
-      # Stale/partial clone from an older install — replace it so `make` works.
-      echo "Cached source is incomplete — re-cloning"
+      # Missing or stale/partial clone — fetch a fresh one so `make` works.
+      echo "Fetching lsfg-vfi source into $REPO_DIR"
       rm -rf "$REPO_DIR"
       git clone --depth 1 https://github.com/TheOwn68/lsfg-vfi.git "$REPO_DIR"
     fi
   fi
   ROOT="$REPO_DIR"
+fi
+
+echo "Source root: $ROOT"
+if [ "$CHECK_ONLY" = 0 ] && [ ! -f "$ROOT/Makefile" ]; then
+  echo "ERROR: no Makefile in $ROOT — cannot build the bridge." >&2
+  echo "Run the installer from an lsfg-vfi checkout, or use the standalone" >&2
+  echo "release asset (install.sh) which fetches the source automatically." >&2
+  exit 1
 fi
 
 LSFG_DIR="$CACHE/lsfg-vk"
