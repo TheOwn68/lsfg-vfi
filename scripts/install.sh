@@ -271,11 +271,18 @@ chmod +x "$APP"
 mkdir -p "$HOME/.local/bin"
 cp "$APP" "$HOME/.local/bin/lsfg-vfi.AppImage"
 mkdir -p "$HOME/.local/share/applications"
+# Install the app icon so the desktop entry can display it.
+ICON_SRC="$ROOT/src-tauri/icons/icon.png"
+if [ -f "$ICON_SRC" ]; then
+  mkdir -p "$HOME/.local/share/icons/hicolor/512x512/apps"
+  cp "$ICON_SRC" "$HOME/.local/share/icons/hicolor/512x512/apps/lsfg-vfi.png"
+fi
 cat > "$HOME/.local/share/applications/lsfg-vfi.desktop" <<DESKTOP
 [Desktop Entry]
 Name=lsfg-vfi
 Comment=Fast video frame interpolation
 Exec=$ROOT/run-app.sh
+Icon=lsfg-vfi
 Type=Application
 Terminal=false
 Categories=Video;Multimedia;
