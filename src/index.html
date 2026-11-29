@@ -118,6 +118,13 @@
   details.settings summary::after { content: "▾"; margin-left: auto; color: var(--accent); transition: transform .2s; }
   details.settings[open] summary::after { transform: rotate(180deg); }
   details.settings .settings-body { padding: 0 22px 22px; border-top: 1px solid var(--border); padding-top: 18px; }
+  details.experimental summary {
+    list-style: none; cursor: pointer; font-size: 12px; color: var(--muted);
+    padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--panel2); user-select: none;
+  }
+  details.experimental summary::-webkit-details-marker { display: none; }
+  details.experimental[open] summary { border-radius: 8px 8px 0 0; }
   .checks { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 14px; margin-bottom: 16px; }
   .checks-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--err); flex: none; }
@@ -241,22 +248,33 @@
       </div>
       <div class="toggles">
         <label class="toggle"><input type="checkbox" id="performance" checked /> Performance mode</label>
-        <label class="toggle"><input type="checkbox" id="fp16" /> FP16 (unstable on iGPU)</label>
         <label class="toggle"><input type="checkbox" id="audio" checked /> Copy audio</label>
         <label class="toggle"><input type="checkbox" id="vaapi" /> GPU encode (VA-API)</label>
-        <label class="toggle"><input type="checkbox" id="shm" /> Shared memory (experimental)</label>
-        <label class="toggle"><input type="checkbox" id="sequential" /> Sequential stages</label>
-        <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale</label>
-        <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection</label>
-        <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers</label>
-        <label class="toggle"><input type="checkbox" id="lowMem" /> Low-memory encode</label>
-        <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
         <label class="toggle"><input type="checkbox" id="rememberInput" /> Remember last video</label>
       </div>
-      <div class="field" id="gpuField" style="display:none;margin-top:14px">
-        <label>Vulkan GPU (name or PCI id)</label>
-        <input type="text" id="gpu" placeholder='e.g. "Intel(R) UHD Graphics 620"' />
-      </div>
+
+      <details class="experimental" style="margin-top:18px">
+        <summary>Experimental / advanced options <span style="color:var(--warn)">— usually slower</span></summary>
+        <div style="padding-top:16px">
+          <div class="toggles">
+            <label class="toggle"><input type="checkbox" id="fp16" /> FP16 (unstable on iGPU)</label>
+            <label class="toggle"><input type="checkbox" id="shm" /> Shared memory</label>
+            <label class="toggle"><input type="checkbox" id="sequential" /> Sequential stages</label>
+            <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale</label>
+            <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection</label>
+            <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers</label>
+            <label class="toggle"><input type="checkbox" id="lowMem" /> Low-memory encode</label>
+            <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
+          </div>
+          <div class="field" id="gpuField" style="display:none;margin-top:14px">
+            <label>Vulkan GPU (name or PCI id)</label>
+            <input type="text" id="gpu" placeholder='e.g. "Intel(R) UHD Graphics 620"' />
+          </div>
+          <div class="hint" style="margin-top:14px;color:var(--warn)">
+            These options are for testing only. In benchmarks, the default pipeline was faster than any of them.
+          </div>
+        </div>
+      </details>
     </div>
   </details>
 

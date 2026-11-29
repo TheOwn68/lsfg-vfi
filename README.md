@@ -4,6 +4,8 @@ Fast video frame interpolation using your own [lsfg-vk](https://git.lsfg-vk.dev/
 
 A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript (Bun); a small C++ bridge talks to lsfg-vk's pipeline API: the only part that must be C++, since that API has no C ABI.
 
+**Verified on:** Intel UHD 620 (Gen 9) running Linux with Mesa iHD + Vulkan 1.3 + VA-API — 10-minute 480p clip at 2× completed in 2.6 minutes at a sustained ~123 fps. Other Intel Gen 9+ iGPUs should work; older GPUs without Vulkan 1.3 timeline semaphores and `hostImageCopy` will not. AMD with a software Vulkan layer, and pre-Gen-9 Intel GPUs (Bay Trail HD 400, HD 4000) are not supported.
+
 **Nothing from lsfg-vk is bundled.** You supply:
 
 - your `lsfg-vk.dll` (from your own copy of Lossless Scaling)
