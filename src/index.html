@@ -7,134 +7,175 @@
 <style>
   :root {
     color-scheme: dark;
-    --bg: #0d1117;
-    --panel: #161b22;
-    --panel2: #1c2128;
-    --border: #30363d;
-    --text: #e6edf3;
-    --muted: #8b949e;
-    --accent: #2f81f7;
+    --bg: #0b0e14;
+    --bg2: #11151d;
+    --panel: #151a23;
+    --panel2: #1b212c;
+    --border: #293140;
+    --text: #e8edf5;
+    --muted: #8b97ab;
+    --accent: #4c8dff;
+    --accent-glow: rgba(76,141,255,.25);
     --accent2: #3fb950;
     --warn: #d29922;
     --err: #f85149;
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; background: var(--bg); color: var(--text);
-    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    margin: 0; min-height: 100vh;
+    background: radial-gradient(1000px 600px at 50% -200px, #1a2436 0%, var(--bg) 60%);
+    color: var(--text);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
   }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 32px 20px 64px; }
-  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -.02em; }
-  .sub { color: var(--muted); margin: 0 0 28px; font-size: 13px; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 28px 20px 70px; }
+  header { margin-bottom: 24px; }
+  h1 {
+    font-size: 26px; margin: 0 0 6px; letter-spacing: -.035em; font-weight: 700;
+    background: linear-gradient(90deg, #fff, #9bbbff);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .sub { color: var(--muted); margin: 0; font-size: 13px; }
+  .badge {
+    display: inline-block; background: rgba(76,141,255,.12); border: 1px solid rgba(76,141,255,.3);
+    color: #a9c6ff; border-radius: 999px; padding: 2px 10px; font-size: 11px; margin-left: 6px;
+  }
   .card {
-    background: var(--panel); border: 1px solid var(--border);
-    border-radius: 10px; padding: 20px; margin-bottom: 16px;
+    background: linear-gradient(180deg, var(--panel) 0%, var(--bg2) 100%);
+    border: 1px solid var(--border); border-radius: 14px; padding: 22px;
+    margin-bottom: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.18);
   }
-  .card h2 {
-    font-size: 12px; text-transform: uppercase; letter-spacing: .09em;
-    color: var(--muted); margin: 0 0 16px; font-weight: 600;
+  .card-title {
+    display: flex; align-items: center; gap: 10px; font-size: 12px;
+    text-transform: uppercase; letter-spacing: .1em; color: var(--muted);
+    font-weight: 700; margin: 0 0 16px;
   }
+  .card-title::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
   label { display: block; font-size: 12px; color: var(--muted); margin: 0 0 6px; }
   input[type=text], select {
     width: 100%; background: var(--panel2); color: var(--text);
-    border: 1px solid var(--border); border-radius: 6px; padding: 9px 10px;
-    font: inherit; outline: none;
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+    font: inherit; outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  input[type=text]:focus, select:focus {
+    border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow);
   }
   select { background-color: var(--panel2); background-image: none; }
   select option { background: var(--panel2); color: var(--text); }
-  input[type=text]:focus, select:focus { border-color: var(--accent); }
-  /* Keep generated output filenames visible on any GTK/WebKit theme */
-  #output, #dll, #lsfgsrc, #bridge, #gpu { color: var(--text); opacity: 1; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; }
+  .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
   .field { margin-bottom: 14px; }
   .field:last-child { margin-bottom: 0; }
   .browse { display: flex; gap: 8px; }
-  .browse input { flex: 1; }
+  .browse input { flex: 1; min-width: 0; }
   button {
     background: var(--panel2); color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 9px 13px; font: inherit; cursor: pointer;
+    border-radius: 8px; padding: 10px 14px; font: inherit; cursor: pointer;
+    transition: border-color .15s, background .15s, transform .1s;
   }
-  button:hover { border-color: var(--accent); }
-  button.primary { background: var(--accent); border-color: var(--accent); font-weight: 600; min-width: 130px; }
-  button.primary:disabled { opacity: .5; cursor: not-allowed; }
-  .checks { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 8px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--err); flex: none; }
-  .dot.ok { background: var(--accent2); }
-  .dot.warn { background: var(--warn); }
-  .path-edit { font-family: ui-monospace, monospace; font-size: 12px; }
-  .hint { color: var(--muted); font-size: 11px; margin-top: 4px; }
-  .toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
-  .toggle input { accent-color: var(--accent); width: 15px; height: 15px; }
+  button:hover { border-color: var(--accent); background: #202838; }
+  button:active { transform: translateY(1px); }
+  button.primary {
+    background: linear-gradient(180deg, #5b95ff, #3c78e6); border-color: #5b95ff;
+    color: #fff; font-weight: 700; min-width: 150px; box-shadow: 0 6px 20px var(--accent-glow);
+  }
+  button.primary:hover { background: linear-gradient(180deg, #6ba2ff, #4783ee); }
+  button.primary:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+  button.danger:hover { border-color: var(--err); color: #ffb4ae; }
+  .hint { color: var(--muted); font-size: 11px; margin-top: 6px; }
+  .dropzone {
+    border: 2px dashed var(--border); border-radius: 12px; padding: 26px 18px;
+    text-align: center; background: rgba(255,255,255,.012); cursor: pointer;
+    transition: border-color .15s, background .15s; margin-bottom: 16px;
+  }
+  .dropzone:hover, .dropzone.over { border-color: var(--accent); background: rgba(76,141,255,.07); }
+  .drop-icon { font-size: 26px; line-height: 1; margin-bottom: 8px; color: var(--accent); }
+  .drop-main { font-size: 13px; }
+  .drop-main strong { color: var(--accent); font-weight: 600; }
+  .drop-file { display: none; margin-top: 10px; font-size: 12px; color: var(--accent2); word-break: break-all; }
   .slider-row { display: flex; align-items: center; gap: 12px; }
   .slider-row input[type=range] { flex: 1; accent-color: var(--accent); }
-  .slider-row output { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
-  .actions { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
-  .progress { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin: 16px 0 12px; }
-  .progress > div { height: 100%; width: 0%; background: var(--accent); transition: width .2s; }
-  .progress.done > div { background: var(--accent2); }
-  .log {
-    background: #010409; border: 1px solid var(--border); border-radius: 6px;
-    padding: 12px; height: 170px; overflow: auto; font: 11px/1.6 ui-monospace, monospace;
-    color: var(--muted); white-space: pre-wrap;
+  .slider-row output { min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
+  input[type=checkbox] {
+    appearance: none; -webkit-appearance: none; width: 36px; height: 20px; border-radius: 10px;
+    background: var(--panel2); border: 1px solid var(--border); position: relative;
+    cursor: pointer; flex: none; transition: background .2s, border-color .2s;
   }
-  .err { color: var(--err); }
-  .result { display: none; margin-top: 12px; color: var(--accent2); }
-  .badge {
-    display: inline-block; background: var(--panel2); border: 1px solid var(--border);
-    border-radius: 20px; padding: 2px 9px; font-size: 11px; color: var(--muted);
+  input[type=checkbox]::after {
+    content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--muted); top: 2px; left: 2px; transition: transform .2s, background .2s;
+  }
+  input[type=checkbox]:checked { background: rgba(76,141,255,.3); border-color: var(--accent); }
+  input[type=checkbox]:checked::after { transform: translateX(16px); background: var(--accent); }
+  .toggle { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text); cursor: pointer; margin: 0; }
+  .toggles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 18px; }
+  details.settings { padding: 0; overflow: hidden; }
+  details.settings summary {
+    list-style: none; cursor: pointer; padding: 18px 22px; font-size: 12px;
+    text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 700;
+    display: flex; align-items: center; gap: 10px; user-select: none;
+  }
+  details.settings summary::-webkit-details-marker { display: none; }
+  details.settings summary::after { content: "▾"; margin-left: auto; color: var(--accent); transition: transform .2s; }
+  details.settings[open] summary::after { transform: rotate(180deg); }
+  details.settings .settings-body { padding: 0 22px 22px; border-top: 1px solid var(--border); padding-top: 18px; }
+  .checks { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 14px; margin-bottom: 16px; }
+  .checks-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--err); flex: none; }
+  .dot.ok { background: var(--accent2); }
+  .dot.warn { background: var(--warn); }
+  .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .status { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .progress { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin: 18px 0 14px; }
+  .progress > div { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), #7fb0ff); transition: width .25s; }
+  .progress.done > div { background: linear-gradient(90deg, var(--accent2), #6ee39a); }
+  .log {
+    background: #070a10; border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px; height: 180px; overflow: auto; font: 11.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #9fb0c8; white-space: pre-wrap;
+  }
+  .result { display: none; margin-top: 12px; color: var(--accent2); font-size: 13px; }
+  .result a { color: var(--accent2); text-decoration: underline; }
+  .saved { font-size: 11px; color: var(--accent2); opacity: 0; transition: opacity .3s; margin-left: 8px; }
+  .saved.show { opacity: 1; }
+  @media (max-width: 680px) {
+    .row, .row3, .toggles, .checks { grid-template-columns: 1fr; }
+    .status { margin-left: 0; width: 100%; }
   }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>lsfg-vfi</h1>
-  <p class="sub">Fast video frame interpolation using your lsfg-vk engine — decode, generate, encode. <span class="badge">GPU encode</span></p>
+  <header>
+    <h1>lsfg-vfi</h1>
+    <p class="sub">Fast video frame interpolation using your lsfg-vk engine — decode, generate, encode. <span class="badge">GPU encode</span></p>
+  </header>
 
   <div class="card">
-    <h2>Engine detection</h2>
-    <div id="checks"></div>
-    <div class="field">
-      <label>lsfg-vk.dll</label>
-      <input type="text" id="dll" class="path-edit" placeholder="Auto-detected — paste a path to override" />
-      <div class="hint">Your Lossless Scaling DLL. Nothing is bundled — you supply it.</div>
+    <div class="card-title">Video</div>
+    <div class="dropzone" id="dropzone">
+      <div class="drop-icon">⇪</div>
+      <div class="drop-main">Drop a video here or <strong>browse</strong></div>
+      <div class="drop-file" id="dropFile"></div>
     </div>
-    <div class="row">
+    <input type="text" id="input" placeholder="/path/to/video.mp4" />
+    <div class="hint">Tip: paste a path or drop a file. Width / height / FPS auto-detect.</div>
+    <div class="row" style="margin-top:16px">
       <div class="field">
-        <label>lsfg-vk source (build-time)</label>
-        <input type="text" id="lsfgsrc" class="path-edit" placeholder="Auto-detected" />
+        <label>Output folder</label>
+        <div class="browse">
+          <input type="text" id="folder" placeholder="/path/to/output" />
+          <button id="pickFolder">Choose</button>
+        </div>
+        <div class="hint" id="outputHint">Output: &lt;folder&gt;/&lt;video name&gt;_lsfg.mp4</div>
       </div>
       <div class="field">
-        <label>bridge binary</label>
-        <input type="text" id="bridge" class="path-edit" placeholder="Auto-detected" />
+        <label>Temp folder (large temp files, default: home)</label>
+        <div class="browse">
+          <input type="text" id="tmpDir" placeholder="default (home directory)" />
+          <button id="pickTmp">Choose</button>
+        </div>
+        <div class="hint">Used when shared memory is too small</div>
       </div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>Video</h2>
-    <div class="field">
-      <label>Input video</label>
-      <div class="browse">
-        <input type="text" id="input" placeholder="/path/to/video.mp4" />
-        <button id="pickInput">Browse</button>
-      </div>
-    </div>
-    <div class="field">
-      <label>Output folder</label>
-      <div class="browse">
-        <input type="text" id="folder" placeholder="/path/to/output" />
-        <button id="pickFolder">Choose folder</button>
-      </div>
-      <div class="hint" id="outputHint">Output: &lt;folder&gt;/&lt;video name&gt;_lsfg.mp4</div>
-    </div>
-    <div class="field">
-      <label>Temp folder (large temp files, default: home)</label>
-      <div class="browse">
-        <input type="text" id="tmpDir" placeholder="default (home directory)" />
-        <button id="pickTmp">Choose folder</button>
-      </div>
-      <div class="hint">Used when shared memory is too small for the job</div>
     </div>
     <div class="row3">
       <div class="field"><label>Width</label><input type="text" id="width" placeholder="auto" /></div>
@@ -144,65 +185,83 @@
     <div class="hint" id="probeInfo"></div>
   </div>
 
-  <div class="card">
-    <h2>Frame generation</h2>
-    <div class="row">
-      <div class="field">
-        <label>Multiplier</label>
-        <select id="multiplier">
-          <option value="2">2× frames</option>
-          <option value="3">3× frames</option>
-          <option value="4">4× frames</option>
-          <option value="5">5× frames</option>
-          <option value="6">6× frames</option>
-          <option value="8">8× frames</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Interpolation resolution</label>
-        <select id="interpHeight">
-          <option value="auto" selected>Auto — downscale for speed, upscale output</option>
-          <option value="0">Full (best quality)</option>
-          <option value="720">720p (faster, softer)</option>
-          <option value="540">540p — half pixels, checkerboard (fastest)</option>
-          <option value="480">480p (fastest, softest)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Flow scale</label>
-        <div class="slider-row">
-          <input type="range" id="flow" min="0.25" max="1" step="0.05" value="0.5" />
-          <output id="flowOut">0.50</output>
+  <details class="card settings" id="settings">
+    <summary>Advanced settings <span class="saved" id="savedIndicator">saved</span></summary>
+    <div class="settings-body">
+      <div class="card-title">Engine</div>
+      <div class="checks" id="checks"></div>
+      <div class="row">
+        <div class="field">
+          <label>lsfg-vk.dll</label>
+          <input type="text" id="dll" class="path-edit" placeholder="Auto-detected — paste to override" />
+        </div>
+        <div class="field">
+          <label>lsfg-vk source (build-time)</label>
+          <input type="text" id="lsfgsrc" class="path-edit" placeholder="Auto-detected" />
         </div>
       </div>
+      <div class="field">
+        <label>bridge binary</label>
+        <input type="text" id="bridge" class="path-edit" placeholder="Auto-detected" />
+      </div>
+
+      <div class="card-title" style="margin-top:22px">Frame generation</div>
+      <div class="row">
+        <div class="field">
+          <label>Multiplier</label>
+          <select id="multiplier">
+            <option value="2">2× frames</option>
+            <option value="3">3× frames</option>
+            <option value="4">4× frames</option>
+            <option value="5">5× frames</option>
+            <option value="6">6× frames</option>
+            <option value="8">8× frames</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Interpolation resolution</label>
+          <select id="interpHeight">
+            <option value="auto" selected>Auto — downscale for speed, upscale output</option>
+            <option value="0">Full (best quality)</option>
+            <option value="720">720p (faster, softer)</option>
+            <option value="540">540p — half pixels (fastest)</option>
+            <option value="480">480p (fastest, softest)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Flow scale</label>
+          <div class="slider-row">
+            <input type="range" id="flow" min="0.25" max="1" step="0.05" value="0.5" />
+            <output id="flowOut">0.50</output>
+          </div>
+        </div>
+      </div>
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" id="performance" checked /> Performance mode</label>
+        <label class="toggle"><input type="checkbox" id="fp16" /> FP16 (unstable on iGPU)</label>
+        <label class="toggle"><input type="checkbox" id="audio" checked /> Copy audio</label>
+        <label class="toggle"><input type="checkbox" id="vaapi" /> GPU encode (VA-API)</label>
+        <label class="toggle"><input type="checkbox" id="shm" /> Shared memory (experimental)</label>
+        <label class="toggle"><input type="checkbox" id="sequential" /> Sequential stages</label>
+        <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale</label>
+        <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection</label>
+        <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers</label>
+        <label class="toggle"><input type="checkbox" id="lowMem" /> Low-memory encode</label>
+        <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
+      </div>
+      <div class="field" id="gpuField" style="display:none;margin-top:14px">
+        <label>Vulkan GPU (name or PCI id)</label>
+        <input type="text" id="gpu" placeholder='e.g. "Intel(R) UHD Graphics 620"' />
+      </div>
     </div>
-    <div class="row">
-      <label class="toggle"><input type="checkbox" id="performance" checked /> Performance mode (fast)</label>
-      <label class="toggle"><input type="checkbox" id="fp16" /> FP16 (off — crashes on Intel iGPU)</label>
-    </div>
-    <div class="row" style="margin-top:12px">
-      <label class="toggle"><input type="checkbox" id="audio" checked /> Copy audio</label>
-      <label class="toggle"><input type="checkbox" id="vaapi" /> GPU encode (VA-API)</label>
-      <label class="toggle"><input type="checkbox" id="shm" /> Shared memory (experimental)</label>
-      <label class="toggle"><input type="checkbox" id="sequential" /> Sequential: decode all → generate all → encode all</label>
-      <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale (VA-API)</label>
-      <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection (log cuts)</label>
-      <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers (RAM permitting)</label>
-      <label class="toggle"><input type="checkbox" id="lowMem" /> Low-memory encode (less VA-API RAM)</label>
-      <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
-    </div>
-    <div class="field" id="gpuField" style="display:none;margin-top:12px">
-      <label>Vulkan GPU (name or PCI id)</label>
-      <input type="text" id="gpu" placeholder='e.g. "Intel(R) UHD Graphics 620"' />
-    </div>
-  </div>
+  </details>
 
   <div class="card">
     <div class="actions">
       <button class="primary" id="run">Generate</button>
       <button id="stop" disabled>Stop</button>
       <button id="clear">Clear log</button>
-      <span class="hint" id="status"></span>
+      <span class="status" id="status"></span>
     </div>
     <div class="progress" id="progress"><div id="bar"></div></div>
     <div class="log" id="log"></div>
@@ -239,36 +298,78 @@ const api = async (path, body) => {
 
 let detected = null;
 let currentJob = null;
+let probedInfo = null;
+
+const SETTINGS_KEY = "lsfg-vfi-settings";
+const TEXT_IDS = ["input","folder","tmpDir","width","height","fps","dll","lsfgsrc","bridge","gpu"];
+const SELECT_IDS = ["multiplier","interpHeight"];
+const CHECK_IDS = ["performance","fp16","audio","vaapi","shm","sequential","gpuDecode","sceneDetect","bigPipes","lowMem","gpuOverride"];
+const SAVE_IDS = [...TEXT_IDS, ...SELECT_IDS, ...CHECK_IDS, "flow"];
+
+function saveSettings() {
+  const data = {};
+  for (const id of SAVE_IDS) {
+    const el = $(id);
+    if (!el) continue;
+    data[id] = el.type === "checkbox" ? el.checked : el.value;
+  }
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(data));
+    const ind = $("savedIndicator");
+    ind.classList.add("show");
+    setTimeout(() => ind.classList.remove("show"), 900);
+  } catch { /* ignore */ }
+}
+
+function applySettings() {
+  let data = null;
+  try { data = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null"); } catch { /* ignore */ }
+  if (!data) return false;
+  for (const id of SAVE_IDS) {
+    const el = $(id);
+    if (!el || data[id] === undefined) continue;
+    if (el.type === "checkbox") el.checked = !!data[id];
+    else el.value = data[id];
+  }
+  return true;
+}
+
+for (const id of SAVE_IDS) {
+  const el = $(id);
+  if (!el) continue;
+  el.addEventListener("change", saveSettings);
+  if (el.type === "range") el.addEventListener("input", saveSettings);
+}
+window.addEventListener("pagehide", saveSettings);
+window.addEventListener("beforeunload", saveSettings);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") saveSettings();
+});
 
 function check(label, ok, warn) {
   const cls = ok ? "ok" : (warn ? "warn" : "");
-  return `<div class="checks"><span class="dot ${cls}"></span><span>${label}</span></div>`;
+  return `<div class="checks-row"><span class="dot ${cls}"></span><span>${label}</span></div>`;
 }
-
-const LAST_FOLDER_KEY = "lsfg-vfi-last-folder";
 
 async function loadDetect() {
   detected = await api("/api/detect");
-  try {
-    const last = localStorage.getItem(LAST_FOLDER_KEY);
-    if (last) $("folder").value = last;
-  } catch {
-    // localStorage unavailable — ignore
+  const hadSaved = applySettings();
+  if (!hadSaved) {
+    $("dll").value = detected.dll || "";
+    $("lsfgsrc").value = detected.lsfgSrc || "";
+    $("bridge").value = detected.bridge || "";
+    $("vaapi").checked = detected.vaapi === true;
+    $("lowMem").checked = detected.lowMem === true;
   }
-  $("dll").value = detected.dll || "";
-  $("lsfgsrc").value = detected.lsfgSrc || "";
-  $("bridge").value = detected.bridge || "";
-  $("vaapi").checked = detected.vaapi === true;
-  $("lowMem").checked = detected.lowMem === true;
   $("checks").innerHTML =
     check(`DLL ${detected.dll ? "found" : "missing"}`, !!detected.dll) +
     check(`bridge ${detected.bridge ? "built" : "not built"}`, !!detected.bridge, true) +
     check(`ffmpeg ${detected.ffmpeg ? "found" : "missing"}`, !!detected.ffmpeg) +
     check(`ffprobe ${detected.ffprobe ? "found" : "missing"}`, !!detected.ffprobe) +
-    check(`VA-API ${detected.vaapi ? "available" : "unavailable (CPU encode)"}`, !!detected.vaapi, true);
+    check(`VA-API ${detected.vaapi ? "available" : "unavailable (CPU encode)"}`, !!detected.vaapi, true) +
+    check(`settings ${hadSaved ? "restored" : "defaults"}`, hadSaved, true);
+  updateOutputHint();
 }
-
-let probedInfo = null;
 
 function updateFpsPreview() {
   if (!probedInfo) return;
@@ -276,11 +377,9 @@ function updateFpsPreview() {
   for (const opt of $("multiplier").options) {
     opt.textContent = `${opt.value}× frames → ${(probedInfo.fps * Number(opt.value)).toFixed(1)} fps`;
   }
-  if ($("interpHeight").value === "auto" && probedInfo.height > 720) {
-    $("probeInfo").textContent += " · auto-generating at 720p";
-  }
   $("probeInfo").textContent =
-    `${probedInfo.width}×${probedInfo.height} · ${probedInfo.fps.toFixed(2)} fps · ${probedInfo.duration.toFixed(1)}s → ${(probedInfo.fps * m).toFixed(1)} fps output`;
+    `${probedInfo.width}×${probedInfo.height} · ${probedInfo.fps.toFixed(2)} fps · ${probedInfo.duration.toFixed(1)}s → ${(probedInfo.fps * m).toFixed(1)} fps output` +
+    ($("interpHeight").value === "auto" && probedInfo.height > 720 ? " · auto-generating at 720p" : "");
 }
 
 async function doProbe() {
@@ -293,6 +392,7 @@ async function doProbe() {
     $("height").value = info.height;
     $("fps").value = info.fps.toFixed(3);
     updateFpsPreview();
+    saveSettings();
   } catch (e) {
     $("probeInfo").textContent = "Could not probe: " + (e?.message || String(e));
   }
@@ -304,15 +404,6 @@ function log(line) {
   el.scrollTop = el.scrollHeight;
 }
 
-$("multiplier").addEventListener("change", doProbe);
-$("flow").addEventListener("input", () => ($("flowOut").value = Number($("flow").value).toFixed(2)));
-$("gpuOverride").addEventListener("change", () => {
-  $("gpuField").style.display = $("gpuOverride").checked ? "block" : "none";
-});
-$("pickInput").addEventListener("click", async () => {
-  const p = await api("/api/pick", {});
-  if (p.path) { $("input").value = p.path; doProbe(); }
-});
 function computedOutput() {
   const folder = $("folder").value.trim();
   const input = $("input").value.trim();
@@ -323,22 +414,43 @@ function computedOutput() {
 function updateOutputHint() {
   $("outputHint").textContent = "Output: " + (computedOutput() || "<folder>/<video name>_lsfg.mp4");
 }
-$("folder").addEventListener("change", () => {
-  try { localStorage.setItem(LAST_FOLDER_KEY, $("folder").value.trim()); } catch { /* ignore */ }
+
+// Drag and drop
+const dz = $("dropzone");
+for (const ev of ["dragenter", "dragover"]) {
+  dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("over"); });
+}
+for (const ev of ["dragleave", "drop"]) {
+  dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("over"); });
+}
+dz.addEventListener("click", () => $("input").focus());
+dz.addEventListener("drop", (e) => {
+  const file = e.dataTransfer?.files?.[0];
+  if (!file) return;
+  $("input").value = file.path || file.name;
+  $("dropFile").textContent = file.name;
+  $("dropFile").style.display = "block";
+  doProbe();
   updateOutputHint();
 });
+
+$("multiplier").addEventListener("change", () => { doProbe(); saveSettings(); });
+$("interpHeight").addEventListener("change", updateFpsPreview);
+$("flow").addEventListener("input", () => ($("flowOut").value = Number($("flow").value).toFixed(2)));
+$("gpuOverride").addEventListener("change", () => {
+  $("gpuField").style.display = $("gpuOverride").checked ? "block" : "none";
+  saveSettings();
+});
 $("input").addEventListener("change", () => { doProbe(); updateOutputHint(); });
+$("folder").addEventListener("change", () => { updateOutputHint(); saveSettings(); });
+
 $("pickFolder").addEventListener("click", async () => {
   const p = await api("/api/pick-folder", {});
-  if (p.path) {
-    $("folder").value = p.path;
-    try { localStorage.setItem(LAST_FOLDER_KEY, p.path); } catch { /* ignore */ }
-    updateOutputHint();
-  }
+  if (p.path) { $("folder").value = p.path; updateOutputHint(); saveSettings(); }
 });
 $("pickTmp").addEventListener("click", async () => {
   const p = await api("/api/pick-folder", {});
-  if (p.path) $("tmpDir").value = p.path;
+  if (p.path) { $("tmpDir").value = p.path; saveSettings(); }
 });
 $("clear").addEventListener("click", () => ($("log").textContent = ""));
 
