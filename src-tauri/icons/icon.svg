@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2a4a8a"/>
+      <stop offset="55%" stop-color="#1b2b52"/>
+      <stop offset="100%" stop-color="#0d1428"/>
+    </linearGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8ab4ff"/>
+      <stop offset="100%" stop-color="#4c8dff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Three offset frames suggesting generated in-between frames -->
+  <rect x="112" y="132" width="220" height="150" rx="18" fill="none" stroke="#4c8dff" stroke-opacity="0.35" stroke-width="10"/>
+  <rect x="146" y="166" width="220" height="150" rx="18" fill="none" stroke="#6fa0ff" stroke-opacity="0.65" stroke-width="10"/>
+  <rect x="180" y="200" width="220" height="150" rx="20" fill="url(#frame)"/>
+  <!-- Play triangle inside the front frame -->
+  <path d="M268 246 L268 304 L318 275 Z" fill="#0d1428"/>
+  <!-- Motion streaks -->
+  <path d="M96 300 H150" stroke="#4c8dff" stroke-opacity="0.5" stroke-width="9" stroke-linecap="round"/>
+  <path d="M84 330 H132" stroke="#4c8dff" stroke-opacity="0.3" stroke-width="9" stroke-linecap="round"/>
+</svg>
