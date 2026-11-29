@@ -125,6 +125,18 @@ With **Auto** mode (default), a 1080p source is generated at 720p and upscaled b
 
 Your numbers will vary with CPU, RAM pressure, and what else is running — close browsers/Steam before long jobs.
 
+## Benchmark mode
+
+The desktop app's **Find best settings** button (Advanced settings) runs a 3-second sample through the real decode → bridge → encode pipeline across 20 configurations — interpolation resolution × flow scale, plus low-power encode on the four fastest — then applies the winner to the GUI.
+
+| Goal | Quality floor |
+|---|---|
+| Speed | any resolution or flow |
+| Balanced (default) | at least 540p, flow ≥ 0.50 |
+| Quality | full resolution, flow ≥ 0.75 |
+
+On the UHD 620, Balanced typically picks 540p / flow 0.50 (~99 fps), Speed picks 480p / flow 0.25 (~113 fps), and Quality picks full-res / flow 0.75 (~33 fps). A full sweep takes about 30–60 seconds. The button is desktop-only; it is disabled in the dev web server.
+
 ## Settings
 
 - **Multiplier**: 2×–8× generated frames per source frame

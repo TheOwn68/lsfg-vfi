@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -745,6 +745,206 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
 
+// --- benchmark -------------------------------------------------------------
+// Sweeps the real decode → bridge → encode pipeline on a short sample and
+// returns the fastest configs at the requested quality floor. Runs on a Tauri
+// worker thread so the UI stays responsive.
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchOptions {
+    input: String,
+    dll: String,
+    bridge: String,
+    ffmpeg: String,
+    width: u32,
+    height: u32,
+    fps: f64,
+    multiplier: u32,
+    tier: String,
+    seconds: f64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct BenchResult {
+    height: u32,
+    flow: f64,
+    low_mem: bool,
+    seconds: f64,
+    fps: f64,
+    out_frames: u64,
+}
+
+fn bench_one(opts: &BenchOptions, height: u32, flow: f64, low_mem: bool,
+             index: usize) -> Result<BenchResult, String> {
+    let ih = if height > 0 && height < opts.height { height - height % 2 } else { opts.height };
+    let iw = if ih == opts.height {
+        opts.width
+    } else {
+        ((opts.width as f64 * ih as f64 / opts.height as f64).round() as u32) / 2 * 2
+    };
+    let scaled = ih != opts.height;
+    let out_fps = opts.fps * opts.multiplier as f64;
+    let out = env::temp_dir().join(format!("lsfg-vfi-bench-{}-{}.mp4", std::process::id(), index));
+    let out_s = out.to_string_lossy().into_owned();
+
+    let mut dargs: Vec<String> = vec![
+        "-v".into(), "error".into(),
+        "-t".into(), opts.seconds.to_string(),
+        "-i".into(), opts.input.clone(),
+    ];
+    if scaled {
+        dargs.extend([
+            "-vf".into(),
+            format!("scale={}:{}:flags={}", iw, ih, if ih <= 540 { "neighbor" } else { "bicubic" }),
+        ]);
+    }
+    dargs.extend(["-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(), "-".into()]);
+
+    let bargs: Vec<String> = vec![
+        "--dll".into(), opts.dll.clone(),
+        "--width".into(), iw.to_string(),
+        "--height".into(), ih.to_string(),
+        "--flow".into(), flow.to_string(),
+        "--multiplier".into(), opts.multiplier.to_string(),
+        "--performance".into(), "--no-fp16".into(),
+    ];
+
+    let mut eargs: Vec<String> = vec![
+        "-v".into(), "error".into(),
+        "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
+        "-filter_hw_device".into(), "va".into(),
+        "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
+        "-s".into(), format!("{}x{}", iw, ih),
+        "-r".into(), out_fps.to_string(),
+        "-i".into(), "-".into(),
+        "-vf".into(), format!("{}format=nv12,hwupload",
+            if scaled { format!("scale={}:{}:flags=lanczos,", opts.width, opts.height) }
+            else { String::new() }),
+        "-c:v".into(), "h264_vaapi".into(), "-qp".into(), "20".into(),
+    ];
+    if low_mem { eargs.extend(["-low_power".into(), "1".into()]); }
+    eargs.extend(["-y".into(), out_s]);
+
+    let started = std::time::Instant::now();
+    let mut decode = Command::new(&opts.ffmpeg).args(&dargs)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+        .map_err(|e| format!("decode: {}", e))?;
+    let mut bridge = Command::new(&opts.bridge).args(&bargs)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        .map_err(|e| format!("bridge: {}", e))?;
+    let mut encode = Command::new(&opts.ffmpeg).args(&eargs)
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        .map_err(|e| format!("encode: {}", e))?;
+
+    // Two conveyor belts: decode → bridge and bridge → encode. Missing either
+    // one fills the pipe and deadlocks all three processes.
+    let mut dout = decode.stdout.take().unwrap();
+    let mut bin = bridge.stdin.take().unwrap();
+    let in_pipe = thread::spawn(move || { let _ = io::copy(&mut dout, &mut bin); });
+    let mut bout = bridge.stdout.take().unwrap();
+    let mut ein = encode.stdin.take().unwrap();
+    let out_pipe = thread::spawn(move || { let _ = io::copy(&mut bout, &mut ein); });
+
+    let mut log = String::new();
+    let mut berr = bridge.stderr.take().unwrap();
+    let _ = berr.read_to_string(&mut log);
+
+    let ds = decode.wait().map_err(|e| e.to_string())?;
+    let bs = bridge.wait().map_err(|e| e.to_string())?;
+    let es = encode.wait().map_err(|e| e.to_string())?;
+    let _ = in_pipe.join();
+    let _ = out_pipe.join();
+    let secs = started.elapsed().as_secs_f64().max(0.001);
+    let _ = fs::remove_file(&out);
+
+    if !ds.success() || !bs.success() || !es.success() {
+        return Err(format!("benchmark pipeline failed (decode {}, bridge {}, encode {}): {}",
+            ds, bs, es, log.trim()));
+    }
+    let out_frames = log.lines().find_map(|l| {
+        if l.contains("Done:") && l.contains("output frames") {
+            l.split(", ").nth(1)
+                .and_then(|s| s.split_whitespace().next())
+                .and_then(|s| s.parse::<u64>().ok())
+        } else { None }
+    }).unwrap_or_else(|| (opts.fps * opts.seconds * opts.multiplier as f64).round() as u64);
+
+    Ok(BenchResult {
+        height, flow, low_mem, seconds: secs,
+        fps: out_frames as f64 / secs, out_frames,
+    })
+}
+
+#[tauri::command]
+fn benchmark(opts: BenchOptions) -> Result<Vec<BenchResult>, String> {
+    for (name, path) in [
+        ("input", opts.input.as_str()),
+        ("DLL", opts.dll.as_str()),
+        ("bridge", opts.bridge.as_str()),
+    ] {
+        if !exists(path) { return Err(format!("{} not found: {}", name, path)); }
+    }
+    if opts.width == 0 || opts.height == 0 || opts.fps <= 0.0 {
+        return Err("probe the video first".into());
+    }
+
+    let (min_flow, min_height, full_only) = match opts.tier.as_str() {
+        "speed" => (0.25f64, 480u32, false),
+        "quality" => (0.75f64, opts.height, true),
+        _ => (0.50f64, 540u32, false),
+    };
+    let mut results: Vec<BenchResult> = Vec::new();
+    let mut index = 0usize;
+    for height in [480u32, 540, 720, 0] {
+        for flow in [0.25f64, 0.5, 0.75, 1.0] {
+            results.push(bench_one(&opts, height, flow, false, index)?);
+            index += 1;
+        }
+    }
+    // Re-test the best few with low-power encode.
+    let mut top = results.clone();
+    top.sort_by(|a, b| b.fps.partial_cmp(&a.fps).unwrap_or(std::cmp::Ordering::Equal));
+    for r in top.into_iter().take(4) {
+        results.push(bench_one(&opts, r.height, r.flow, true, index)?);
+        index += 1;
+    }
+
+    let mut eligible: Vec<BenchResult> = results.into_iter().filter(|r| {
+        r.flow >= min_flow &&
+        if full_only { r.height == 0 } else { r.height == 0 || r.height >= min_height }
+    }).collect();
+    eligible.sort_by(|a, b| b.fps.partial_cmp(&a.fps).unwrap_or(std::cmp::Ordering::Equal));
+    if eligible.is_empty() { return Err("no config met this quality floor".into()); }
+    eligible.truncate(8);
+    Ok(eligible)
+}
+
+#[cfg(test)]
+mod bench_tests {
+    use super::*;
+
+    // Skipped unless BENCH_TEST_INPUT is set — needs a real video, DLL and bridge.
+    #[test]
+    fn benchmark_runs_real_pipeline() {
+        let Ok(input) = env::var("BENCH_TEST_INPUT") else { return; };
+        let dll = env::var("BENCH_TEST_DLL").unwrap_or_default();
+        let opts = BenchOptions {
+            input, dll,
+            bridge: env::var("BENCH_TEST_BRIDGE").unwrap_or_else(|_| "../build/bridge".into()),
+            ffmpeg: "ffmpeg".into(),
+            width: 1920, height: 1080, fps: 24.0, multiplier: 2,
+            tier: "balanced".into(), seconds: 1.0,
+        };
+        let rows = benchmark(opts).expect("benchmark failed");
+        assert!(!rows.is_empty(), "no eligible configs");
+        assert!(rows[0].fps > 0.0, "zero fps");
+        println!("best: {}p flow={} lowMem={} fps={:.1}",
+            rows[0].height, rows[0].flow, rows[0].low_mem, rows[0].fps);
+    }
+}
+
 #[tauri::command]
 fn run(opts: RunOptions, state: State<'_, Arc<AppState>>) -> Result<String, String> {
     debug_log(&format!(
@@ -848,7 +1048,7 @@ fn main() {
     debug_log("app starting");
     tauri::Builder::default()
         .manage(Arc::new(AppState::default()))
-        .invoke_handler(tauri::generate_handler![detect, probe, run, status, stop, pick, pick_folder, open])
+        .invoke_handler(tauri::generate_handler![detect, probe, run, benchmark, status, stop, pick, pick_folder, open])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

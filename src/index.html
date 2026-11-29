@@ -246,6 +246,21 @@
           </div>
         </div>
       </div>
+      <div class="row" style="margin-top:14px">
+        <div class="field">
+          <label>Benchmark goal</label>
+          <select id="benchTier">
+            <option value="speed">Speed — fastest overall</option>
+            <option value="balanced" selected>Balanced — at least 540p, flow 0.50</option>
+            <option value="quality">Quality — full resolution</option>
+          </select>
+        </div>
+        <div class="field" style="display:flex;align-items:flex-end">
+          <button id="bench" style="width:100%">Find best settings</button>
+        </div>
+      </div>
+      <div class="hint" id="benchHint">Tests a 3-second sample across 20 settings — about 30–60s. The winner is applied automatically.</div>
+      <div class="log" id="benchResults" style="display:none;margin-top:10px;white-space:pre-wrap"></div>
       <div class="toggles">
         <label class="toggle"><input type="checkbox" id="performance" checked /> Performance mode</label>
         <label class="toggle"><input type="checkbox" id="audio" checked /> Copy audio</label>
@@ -294,12 +309,19 @@ const $ = (id) => document.getElementById(id);
 const inTauri = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
 let invoke = null;
 if (inTauri) invoke = window.__TAURI_INTERNALS__.invoke;
+if (!inTauri) {
+  // The sweep needs the native Rust command; the dev web server has no
+  // benchmark endpoint, so don't offer a button that cannot work there.
+  $("bench")?.setAttribute("disabled", "");
+  $("bench")?.setAttribute("title", "Benchmark is available in the desktop app");
+}
 
 const api = async (path, body) => {
   if (inTauri) {
     if (path === "/api/detect") return invoke("detect");
     if (path === "/api/probe") return invoke("probe", { path: body.path, ffprobe: body.ffprobe });
     if (path === "/api/run") return invoke("run", { opts: body });
+    if (path === "/api/benchmark") return invoke("benchmark", { opts: body });
     if (path === "/api/status") return invoke("status", { job: body.job });
     if (path.startsWith("/api/status?job=")) return invoke("status", { job: path.split("job=")[1] });
     if (path === "/api/stop") return invoke("stop", { job: body.job });
@@ -502,6 +524,70 @@ $("pickTmp").addEventListener("click", async () => {
   if (p.path) { $("tmpDir").value = p.path; saveSettings(); }
 });
 $("clear").addEventListener("click", () => ($("log").textContent = ""));
+
+$("bench").addEventListener("click", async () => {
+  const input = $("input").value.trim();
+  if (!input) { alert("Set an input video first"); return; }
+
+  let width = Number($("width").value) || 0;
+  let height = Number($("height").value) || 0;
+  let fps = Number($("fps").value) || 0;
+  if (!width || !height || !fps) {
+    try {
+      const info = await api("/api/probe", { path: input, ffprobe: detected?.ffprobe });
+      width = info.width; height = info.height; fps = info.fps;
+      $("width").value = width; $("height").value = height; $("fps").value = fps.toFixed(3);
+    } catch (e) {
+      alert("Could not read video info: " + (e?.message || String(e)));
+      return;
+    }
+  }
+
+  const btn = $("bench");
+  btn.disabled = true;
+  btn.textContent = "Benchmarking…";
+  const hint = $("benchHint");
+  hint.textContent = "Running 20 configs on a 3-second sample — about 30–60s…";
+  const box = $("benchResults");
+  box.style.display = "block";
+  box.textContent = "Working…";
+
+  try {
+    const rows = await api("/api/benchmark", { opts: {
+      input, width, height, fps,
+      dll: $("dll").value.trim() || detected?.dll || "",
+      bridge: $("bridge").value.trim() || detected?.bridge || "",
+      ffmpeg: detected?.ffmpeg || "ffmpeg",
+      multiplier: Number($("multiplier").value) || 2,
+      tier: $("benchTier").value,
+      seconds: 3,
+    } });
+    const lines = ["  interp   flow   lowMem    fps     time"];
+    for (const r of rows) {
+      lines.push(
+        `  ${String(r.height || "full").padStart(5)}p  ${Number(r.flow).toFixed(2)}  ` +
+        `${r.lowMem ? "on " : "off"}  ${Number(r.fps).toFixed(1).padStart(6)}  ${Number(r.seconds).toFixed(2)}s`);
+    }
+    const best = rows[0];
+    lines.push("");
+    lines.push(`Best: ${best.height || "full"}p, flow ${best.flow}, lowMem ${best.lowMem ? "on" : "off"} → ${Number(best.fps).toFixed(1)} fps`);
+    box.textContent = lines.join("\n");
+
+    // Apply the winner to the visible settings and persist them.
+    $("interpHeight").value = best.height ? String(best.height) : "0";
+    $("flow").value = String(best.flow);
+    $("flowOut").value = Number(best.flow).toFixed(2);
+    $("lowMem").checked = !!best.lowMem;
+    saveSettings();
+    hint.textContent = "Applied the best settings — review, then generate.";
+  } catch (e) {
+    box.textContent = "Benchmark failed: " + (e?.message || JSON.stringify(e) || String(e));
+    hint.textContent = "Benchmark failed — see details above.";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Find best settings";
+  }
+});
 
 $("run").addEventListener("click", async () => {
   const input = $("input").value.trim();
