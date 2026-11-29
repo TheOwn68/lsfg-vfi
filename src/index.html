@@ -441,10 +441,15 @@ dz.addEventListener("drop", (e) => {
 
 // Native drag-drop for the Tauri webview (HTML5 drop doesn't fire there).
 if (inTauri) {
-  invoke("plugin:event|listen", { event: "tauri://drag-drop", handler: (e) => {
+  const handler = window.__TAURI_INTERNALS__.transformCallback((e) => {
     const path = e?.payload?.paths?.[0];
     if (path) acceptDroppedPath(path);
-  } }).catch(() => {});
+  }, false);
+  invoke("plugin:event|listen", {
+    event: "tauri://drag-drop",
+    target: { kind: "Any" },
+    handler,
+  }).catch(() => {});
 }
 
 $("multiplier").addEventListener("change", () => { doProbe(); saveSettings(); });
