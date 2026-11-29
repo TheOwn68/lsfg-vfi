@@ -157,7 +157,10 @@
       <div class="drop-main">Drop a video here or <strong>browse</strong></div>
       <div class="drop-file" id="dropFile"></div>
     </div>
-    <input type="text" id="input" placeholder="/path/to/video.mp4" />
+    <div class="browse" style="margin-bottom:10px">
+      <input type="text" id="input" placeholder="/path/to/video.mp4" />
+      <button id="pickInput">Browse</button>
+    </div>
     <div class="hint">Tip: paste a path or drop a file. Width / height / FPS auto-detect.</div>
     <div class="row" style="margin-top:16px">
       <div class="field">
@@ -449,12 +452,17 @@ if (inTauri) {
     event: "tauri://drag-drop",
     target: { kind: "Any" },
     handler,
-  }).catch(() => {});
+  }).then(() => log("native drag-drop registered"))
+    .catch((e) => log("drag-drop registration failed: " + (e?.message || String(e))));
 }
 
 $("multiplier").addEventListener("change", () => { doProbe(); saveSettings(); });
 $("interpHeight").addEventListener("change", updateFpsPreview);
 $("flow").addEventListener("input", () => ($("flowOut").value = Number($("flow").value).toFixed(2)));
+$("pickInput").addEventListener("click", async () => {
+  const p = await api("/api/pick", {});
+  if (p.path) { acceptDroppedPath(p.path); saveSettings(); }
+});
 $("gpuOverride").addEventListener("change", () => {
   $("gpuField").style.display = $("gpuOverride").checked ? "block" : "none";
   saveSettings();
