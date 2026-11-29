@@ -424,15 +424,28 @@ for (const ev of ["dragleave", "drop"]) {
   dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("over"); });
 }
 dz.addEventListener("click", () => $("input").focus());
-dz.addEventListener("drop", (e) => {
-  const file = e.dataTransfer?.files?.[0];
-  if (!file) return;
-  $("input").value = file.path || file.name;
-  $("dropFile").textContent = file.name;
+function acceptDroppedPath(path) {
+  if (!path) return;
+  $("input").value = path;
+  $("dropFile").textContent = path.split("/").pop() || path;
   $("dropFile").style.display = "block";
   doProbe();
   updateOutputHint();
+}
+
+dz.addEventListener("drop", (e) => {
+  const file = e.dataTransfer?.files?.[0];
+  if (!file) return;
+  acceptDroppedPath(file.path || file.name);
 });
+
+// Native drag-drop for the Tauri webview (HTML5 drop doesn't fire there).
+if (inTauri) {
+  invoke("plugin:event|listen", { event: "tauri://drag-drop", handler: (e) => {
+    const path = e?.payload?.paths?.[0];
+    if (path) acceptDroppedPath(path);
+  } }).catch(() => {});
+}
 
 $("multiplier").addEventListener("change", () => { doProbe(); saveSettings(); });
 $("interpHeight").addEventListener("change", updateFpsPreview);
