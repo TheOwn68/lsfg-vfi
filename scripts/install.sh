@@ -10,6 +10,15 @@
 
 set -euo pipefail
 
+# Must run as the normal user: the installer uses sudo internally for package
+# installs, and running as root breaks DLL detection (searches /root) and
+# rustup toolchain selection (toolchain lives in the user's home).
+if [ "$(id -u)" -eq 0 ]; then
+  echo "ERROR: do not run this installer as root (no sudo)." >&2
+  echo "It calls sudo itself for package installs. Run: bash ./install.sh" >&2
+  exit 1
+fi
+
 CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/lsfg-vfi"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUN="$HOME/.bun/bin/bun"
