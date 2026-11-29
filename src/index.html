@@ -251,6 +251,7 @@
         <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers</label>
         <label class="toggle"><input type="checkbox" id="lowMem" /> Low-memory encode</label>
         <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
+        <label class="toggle"><input type="checkbox" id="rememberInput" /> Remember last video</label>
       </div>
       <div class="field" id="gpuField" style="display:none;margin-top:14px">
         <label>Vulkan GPU (name or PCI id)</label>
@@ -304,14 +305,18 @@ let currentJob = null;
 let probedInfo = null;
 
 const SETTINGS_KEY = "lsfg-vfi-settings";
-const TEXT_IDS = ["input","folder","tmpDir","width","height","fps","dll","lsfgsrc","bridge","gpu"];
+// Engine paths are auto-detected and contain ephemeral AppImage mount paths,
+// so they must never be persisted (a saved path dies when the app restarts).
+const TEXT_IDS = ["folder","tmpDir","width","height","fps","gpu"];
 const SELECT_IDS = ["multiplier","interpHeight"];
-const CHECK_IDS = ["performance","fp16","audio","vaapi","shm","sequential","gpuDecode","sceneDetect","bigPipes","lowMem","gpuOverride"];
-const SAVE_IDS = [...TEXT_IDS, ...SELECT_IDS, ...CHECK_IDS, "flow"];
+const CHECK_IDS = ["performance","fp16","audio","vaapi","shm","sequential","gpuDecode","sceneDetect","bigPipes","lowMem","gpuOverride","rememberInput"];
+const SAVE_IDS = [...TEXT_IDS, ...SELECT_IDS, ...CHECK_IDS, "flow", "input"];
+const REMEMBER_INPUT_KEY = "lsfg-vfi-remember-input";
 
 function saveSettings() {
   const data = {};
   for (const id of SAVE_IDS) {
+    if (id === "input" && !$( "rememberInput")?.checked) continue;
     const el = $(id);
     if (!el) continue;
     data[id] = el.type === "checkbox" ? el.checked : el.value;
@@ -357,13 +362,12 @@ function check(label, ok, warn) {
 async function loadDetect() {
   detected = await api("/api/detect");
   const hadSaved = applySettings();
-  if (!hadSaved) {
-    $("dll").value = detected.dll || "";
-    $("lsfgsrc").value = detected.lsfgSrc || "";
-    $("bridge").value = detected.bridge || "";
-    $("vaapi").checked = detected.vaapi === true;
-    $("lowMem").checked = detected.lowMem === true;
-  }
+  // Engine paths are always from detection — never from saved settings.
+  $("dll").value = detected.dll || "";
+  $("lsfgsrc").value = detected.lsfgSrc || "";
+  $("bridge").value = detected.bridge || "";
+  $("vaapi").checked = detected.vaapi === true;
+  $("lowMem").checked = detected.lowMem === true;
   $("checks").innerHTML =
     check(`DLL ${detected.dll ? "found" : "missing"}`, !!detected.dll) +
     check(`bridge ${detected.bridge ? "built" : "not built"}`, !!detected.bridge, true) +
