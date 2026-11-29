@@ -355,6 +355,9 @@ function applySettings() {
     if (el.type === "checkbox") el.checked = !!data[id];
     else el.value = data[id];
   }
+  // Keep derived readouts in sync with restored values.
+  $("flowOut").value = Number($("flow").value).toFixed(2);
+  $("gpuField").style.display = $("gpuOverride").checked ? "block" : "none";
   return true;
 }
 

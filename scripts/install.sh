@@ -36,9 +36,14 @@ if [ ! -f "$ROOT/package.json" ]; then
       mkdir -p "$CACHE"
       echo "Standalone installer: fetching lsfg-vfi source into $REPO_DIR"
       git clone --depth 1 https://github.com/TheOwn68/lsfg-vfi.git "$REPO_DIR"
-    else
+    elif [ -f "$REPO_DIR/Makefile" ]; then
       echo "Updating cached lsfg-vfi source"
       git -C "$REPO_DIR" pull --ff-only 2>/dev/null || true
+    else
+      # Stale/partial clone from an older install — replace it so `make` works.
+      echo "Cached source is incomplete — re-cloning"
+      rm -rf "$REPO_DIR"
+      git clone --depth 1 https://github.com/TheOwn68/lsfg-vfi.git "$REPO_DIR"
     fi
   fi
   ROOT="$REPO_DIR"
