@@ -1,0 +1,23 @@
+pkgbase = lsfg-vfi
+	pkgdesc = Fast video frame interpolation using lsfg-vk — decode, generate, encode
+	pkgver = 1.0.0
+	pkgrel = 1
+	url = https://github.com/TheOwn68/lsfg-vfi
+	arch = x86_64
+	license = MIT
+	makedepends = rust
+	makedepends = cargo
+	makedepends = gcc
+	makedepends = pkgconf
+	makedepends = vulkan-headers
+	makedepends = git
+	depends = webkit2gtk-4.1
+	depends = vulkan-loader
+	depends = ffmpeg
+	depends = hicolor-icon-theme
+	optdepends = intel-media-driver: VA-API hardware encode/decode on Intel GPUs
+	optdepends = bun: local web GUI server (bun src/server.ts)
+	source = lsfg-vfi-1.0.0.tar.gz::https://github.com/TheOwn68/lsfg-vfi/archive/refs/tags/v1.0.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = lsfg-vfi

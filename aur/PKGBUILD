@@ -1,0 +1,40 @@
+# Maintainer: REPLACE_ME <replace@example.com>
+pkgname=lsfg-vfi
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Fast video frame interpolation using lsfg-vk — decode, generate, encode"
+arch=('x86_64')
+url="https://github.com/TheOwn68/lsfg-vfi"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'vulkan-loader' 'ffmpeg' 'hicolor-icon-theme')
+makedepends=('rust' 'cargo' 'gcc' 'pkgconf' 'vulkan-headers' 'git')
+optdepends=(
+  'intel-media-driver: VA-API hardware encode/decode on Intel GPUs'
+  'bun: local web GUI server (bun src/server.ts)'
+)
+source=("$pkgname-$pkgver.tar.gz::https://github.com/TheOwn68/lsfg-vfi/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+
+  # lsfg-vk is CC-BY-NC-ND and NOT bundled. Fetch upstream source at build
+  # time; the user still supplies their own lsfg-vk.dll at runtime.
+  git clone --depth 1 https://git.lsfg-vk.dev/lsfg-vk.git "$srcdir/lsfg-vk"
+
+  # Build the C++ bridge against the fetched lsfg-vk source.
+  make LSFG_SRC="$srcdir/lsfg-vk"
+  mkdir -p src-tauri/binaries dist
+  cp build/bridge src-tauri/binaries/bridge
+  cp src/index.html dist/index.html
+
+  # Build the native Tauri binary.
+  cargo build --release --manifest-path src-tauri/Cargo.toml
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 src-tauri/target/release/lsfg-vfi "$pkgdir/usr/bin/lsfg-vfi"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
