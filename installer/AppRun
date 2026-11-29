@@ -1,0 +1,8 @@
+#!/bin/sh
+# Installer AppImage entry point. Runs the bundled install.sh, which fetches
+# the lsfg-vfi source, compiles the bridge locally from the user's own
+# lsfg-vk source, builds the app AppImage, and installs it to ~/.local/bin.
+# Nothing from lsfg-vk is shipped inside this AppImage.
+set -eu
+APPDIR="${APPDIR:-$(cd "$(dirname "$0")" && pwd)}"
+exec bash "$APPDIR/install.sh" "$@"

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Install lsfg-vfi
+Comment=Build and install lsfg-vfi from source
+Exec=install.sh
+Icon=lsfg-vfi
+Type=Application
+Terminal=true
+Categories=System;
+NoDisplay=true
