@@ -164,6 +164,17 @@ ffmpeg -i input.mp4 -f rawvideo -pix_fmt rgba - \
     -vf format=nv12,hwupload -c:v h264_vaapi -qp 20 output.mp4
 ```
 
+## Contributing
+
+Bug reports, feature requests and pull requests are welcome at <https://github.com/TheOwn68/lsfg-vfi/issues>.
+
+- **Issues** — search existing issues first, then include your distro, GPU, Vulkan and VA-API versions, the exact settings or command used, and the full log. Reproducible reports get fixed fastest.
+- **Pull requests** — fork the repo, build with `bun install` and `make LSFG_SRC=/path/to/lsfg-vk/src`, and describe what you changed and measured. Speed claims should include wall-clock time, source resolution, multiplier and hardware.
+- **Keep lsfg-vk out** — never commit its DLL, source tree, or a compiled bridge. Users supply their own.
+- **Releases** — credit reporters in the release notes when their issue drove a fix.
+
+Thanks to **[@RomanGuy61](https://github.com/RomanGuy61)** for reporting issues [#1–#9](https://github.com/TheOwn68/lsfg-vfi/issues?q=is%3Aissue+author%3ARomanGuy61), which drove the compatibility fixes in 1.0.0 and the installer fix in 1.1.0.
+
 ## License
 
 Your code here is MIT. lsfg-vk itself is **CC-BY-NC-ND-4.0**: non-commercial, no derivatives.
