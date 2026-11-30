@@ -84,6 +84,10 @@ struct RunOptions {
     scene_detect: bool,
     big_pipes: bool,
     low_mem: bool,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default)]
+    preview_fps: u32,
 }
 
 #[derive(Serialize)]
@@ -563,6 +567,14 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     }
     encode_args.extend(["-y".into(), opts.output.clone()]);
 
+    if opts.preview && shm_in.is_empty() {
+        // Replace the single-output encode with a split: main file + CPU
+        // preview still. Nothing changes for the default pipeline.
+        let input = if shm_out.is_empty() { "-" } else { shm_out.as_str() };
+        encode_args = preview_encode_args(&opts, interp_w, interp_h, target_fps, scaled, input);
+        let _ = fs::remove_file(preview_path());
+    }
+
     if !shm_in.is_empty() && !shm_out.is_empty() {
         // Full shared memory: sequential stages, each as fast as possible.
         let run_seq = |cmd: &str, args: &Vec<String>, prefix: &str| -> Result<(), String> {
@@ -744,6 +756,89 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
 }
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
+
+// --- local live preview ---------------------------------------------------
+// Opt-in CPU branch: one ffmpeg command splits the raw frames, sends them to
+// the normal encoder and to a small MJPEG still that the GUI polls. The GPU
+// keeps doing lsfg; the CPU only downscales + JPEG-encodes a few frames.
+
+fn preview_path() -> PathBuf {
+    env::temp_dir().join(format!("lsfg-vfi-preview-{}.jpg", std::process::id()))
+}
+
+fn preview_encode_args(opts: &RunOptions, iw: u32, ih: u32, out_fps: f64,
+                       scaled: bool, input: &str) -> Vec<String> {
+    let upscale = if scaled {
+        format!("scale={}:{}:flags=lanczos,", opts.width, opts.height)
+    } else {
+        String::new()
+    };
+    let main_filter = if opts.vaapi {
+        format!("{}format=nv12,hwupload", upscale)
+    } else {
+        format!("{}format=yuv420p", upscale)
+    };
+    let rate = if opts.preview_fps == 0 { 15 } else { opts.preview_fps };
+    let filter = format!(
+        "[0:v]split=2[main][prev];[main]{}[vout];[prev]scale=854:480,fps={},format=yuvj420p[vprev]",
+        main_filter, rate);
+
+    let mut a: Vec<String> = vec!["-v".into(), "error".into()];
+    if opts.vaapi {
+        a.extend([
+            "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
+            "-filter_hw_device".into(), "va".into(),
+        ]);
+    }
+    a.extend([
+        "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
+        "-s".into(), format!("{}x{}", iw, ih),
+        "-r".into(), out_fps.to_string(),
+        "-i".into(), input.to_string(),
+    ]);
+    if opts.audio {
+        a.extend(["-i".into(), opts.input.clone()]);
+    }
+    a.extend(["-filter_complex".into(), filter,
+              "-map".into(), "[vout]".into()]);
+    if opts.vaapi {
+        a.extend(["-c:v".into(), "h264_vaapi".into(), "-qp".into(), "20".into()]);
+        if opts.low_mem { a.extend(["-low_power".into(), "1".into()]); }
+    } else {
+        a.extend(["-c:v".into(), "libx264".into(), "-preset".into(), "fast".into(),
+                  "-crf".into(), "18".into()]);
+    }
+    if opts.audio {
+        a.extend(["-map".into(), "1:a:0?".into(), "-c:a".into(), "copy".into()]);
+    }
+    a.extend(["-y".into(), opts.output.clone(),
+              "-map".into(), "[vprev]".into(),
+              "-c:v".into(), "mjpeg".into(), "-q:v".into(), "5".into(),
+              "-update".into(), "1".into(), "-y".into(),
+              preview_path().to_string_lossy().into_owned()]);
+    a
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(T[(b0 >> 2) as usize] as char);
+        out.push(T[(((b0 & 3) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { T[(((b1 & 15) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[(b2 & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[tauri::command]
+fn preview() -> Option<String> {
+    let data = fs::read(preview_path()).ok()?;
+    Some(base64_encode(&data))
+}
 
 // --- benchmark -------------------------------------------------------------
 // Sweeps the real decode → bridge → encode pipeline on a short sample and
@@ -929,6 +1024,18 @@ fn benchmark_blocking(opts: BenchOptions) -> Result<Vec<BenchResult>, String> {
 }
 
 #[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_serves_jpeg_as_base64() {
+        fs::write(preview_path(), b"abc").expect("write preview");
+        assert_eq!(preview(), Some("YWJj".to_string()));
+        let _ = fs::remove_file(preview_path());
+    }
+}
+
+#[cfg(test)]
 mod bench_tests {
     use super::*;
 
@@ -1055,7 +1162,7 @@ fn main() {
     debug_log("app starting");
     tauri::Builder::default()
         .manage(Arc::new(AppState::default()))
-        .invoke_handler(tauri::generate_handler![detect, probe, run, benchmark, status, stop, pick, pick_folder, open])
+        .invoke_handler(tauri::generate_handler![detect, probe, run, benchmark, preview, status, stop, pick, pick_folder, open])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
