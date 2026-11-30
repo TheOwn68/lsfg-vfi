@@ -173,7 +173,6 @@ Bug reports, feature requests and pull requests are welcome at <https://github.c
 - **Keep lsfg-vk out** — never commit its DLL, source tree, or a compiled bridge. Users supply their own.
 - **Releases** — credit reporters in the release notes when their issue drove a fix.
 
-Thanks to **[@RomanGuy61](https://github.com/RomanGuy61)** for reporting issues [#1–#9](https://github.com/TheOwn68/lsfg-vfi/issues?q=is%3Aissue+author%3ARomanGuy61), which drove the compatibility fixes in 1.0.0 and the installer fix in 1.1.0.
 
 ## License
 
