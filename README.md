@@ -18,6 +18,19 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 - **Live preview** — optional CPU-side 5–30 fps preview shown beside the log while generating
 - **Layout** — sticky preview/log side panel, with fields that collapse cleanly in small windows
 
+## Getting the lsfg-vk DLL
+
+lsfg-vfi does not include `lsfg-vk.dll`. You get it from your own copy of **Lossless Scaling** on Steam — it ships on a beta branch, not the default one:
+
+1. In Steam, open your Library and right-click **Lossless Scaling** → **Properties**.
+2. Open **Game Versions & Betas** (labelled **Betas** in some Steam versions).
+3. In the beta dropdown, select **lsfg-vk** and let Steam download the update.
+4. Find the DLL at `~/.steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll` (also check `~/.local/share/Steam/...`; Flatpak Steam uses `~/.var/app/com.valvesoftware.Steam/data/Steam/...`).
+
+`install.sh` auto-detects these paths. If yours is elsewhere, run `LSFG_DLL=/path/to/lsfg-vk.dll ./scripts/install.sh`, or paste the path into the DLL field in the app. You still need the lsfg-vk **source tree** at build time (`LSFG_SRC=/path/to/lsfg-vk/src`).
+
+⚠️ This requires owning Lossless Scaling on Steam. Beta branch names can change with Steam updates.
+
 ## Requirements
 
 - FFmpeg + ffprobe with `h264_vaapi`
