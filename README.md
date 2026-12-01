@@ -14,20 +14,6 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 - your lsfg-vk source tree (build-time only)
 - FFmpeg with VA-API support
 
-## What's new in 1.2.0
-
-- **Upscaling** — output at 720p, 1080p, 1440p or 4K, with a CPU Lanczos or GPU VA-API scale. Upscale-only mode skips lsfg entirely
-- **Interpolate / Upscale switches** — enable either or both, directly under the video path
-- **Custom output filename** — prefilled from the input video, editable, with full-path override
-- **Live preview controls** — GPU upscale and CPU preview moved out of Experimental; preview logs every 30 frames
-- **Responsive layout** — sticky log/controls column that fits the window with or without preview
-
-## What's new in 1.1.0
-
-- **Benchmark mode** — "Find best settings" sweeps interpolation resolution, flow scale and low-power encode on a short sample, then applies the winner
-- **Live preview** — optional CPU-side 5–30 fps preview shown beside the log while generating
-- **Layout** — sticky preview/log side panel, with fields that collapse cleanly in small windows
-
 ## Getting the lsfg-vk DLL
 
 lsfg-vfi does not include `lsfg-vk.dll`. You get it from your own copy of **Lossless Scaling** on Steam — it ships on a beta branch, not the default one:
