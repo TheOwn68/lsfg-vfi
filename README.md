@@ -14,6 +14,24 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 - your lsfg-vk source tree (build-time only)
 - FFmpeg with VA-API support
 
+## Windows beta (1.3.0-beta.1)
+
+A Windows build is available as a **beta** release asset: `lsfg-vfi-1.3.0-beta.1-windows-x86_64.zip`.
+
+Unzip it anywhere, keep `lsfg-vfi.exe`, `bridge.exe` and `WebView2Loader.dll` together, and run `lsfg-vfi.exe`. You need:
+
+- Windows 11 with a Vulkan 1.3-capable GPU (tested on Intel UHD 620)
+- The WebView2 runtime (already present on most Windows 11 installs)
+- `ffmpeg.exe` and `ffprobe.exe` in your PATH
+
+Point the DLL field at your own **Lossless.dll** (from Lossless Scaling). The Windows bridge uses the lsfg-vk Windows fork's single-device Vulkan path and reads shaders from `Lossless.dll`; `lsfg-vk.dll` is not used on Windows.
+
+Windows interpolation ran at roughly 37 fps on a 480p 2× test clip; upscale-only is faster. VA-API is Linux-only, so encoding uses software x264 with an ultrafast preset.
+
+⚠️ This is a beta: **not all features were tested on Windows**. Benchmark mode, audio muxing, drag-and-drop, scene detection, custom GPU selection and the experimental Linux options are unverified on Windows. Report anything broken.
+
+⚠️ The Windows bridge is derived from the GPL-3.0 lsfg-vk Windows fork. The zip includes the GPL license and a `SOURCE` folder with our bridge source and the patched fork files; the rest of the fork source is at <https://github.com/56TR/lsfg-vk-windows>.
+
 ## Getting the lsfg-vk DLL
 
 lsfg-vfi does not include `lsfg-vk.dll`. You get it from your own copy of **Lossless Scaling** on Steam — it ships on a beta branch, not the default one:
@@ -197,6 +215,8 @@ Bug reports, feature requests and pull requests are welcome at <https://github.c
 
 ## License
 
-Your code here is MIT. lsfg-vk itself is **CC-BY-NC-ND-4.0**: non-commercial, no derivatives.
+lsfg-vfi is licensed under **GPL-3.0-or-later** (see `LICENSE`). Versions up to 1.2.0 were MIT; this relicensing applies to new versions only.
+
+The lsfg-vk DLL itself is **CC-BY-NC-ND-4.0**: non-commercial, no derivatives.
 
 **LSFG-VK is not included.** Users must independently obtain and provide their own compatible LSFG-VK DLL. LSFG-VFI does not distribute LSFG-VK or claim ownership of it. This tool contains none of its DLL, libraries, or source; users supply their own at build/run time. Third-party Vulkan headers are MIT/Apache-2.0 (see `THIRD_PARTY.md`).

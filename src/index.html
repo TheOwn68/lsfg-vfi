@@ -386,6 +386,15 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
+const chk = (id) => !!$(id)?.checked;
+const isWindows = /Windows/i.test(navigator.userAgent);
+if (isWindows) {
+  // Experimental settings are Linux-only. VA-API encode/upscale are also
+  // Linux-only; Windows uses software x264 encoding and CPU Lanczos scaling.
+  document.querySelector("details.experimental")?.remove();
+  for (const id of ["vaapi", "gpuUpscale"]) $(id)?.closest("label")?.remove();
+  if ($("dll")) $("dll").placeholder = "Auto-detected — Lossless.dll or lsfg-vk.dll";
+}
 const inTauri = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
 let invoke = null;
 if (inTauri) invoke = window.__TAURI_INTERNALS__.invoke;
@@ -427,6 +436,9 @@ const SETTINGS_KEY = "lsfg-vfi-settings";
 // Engine paths are auto-detected and contain ephemeral AppImage mount paths,
 // so they must never be persisted (a saved path dies when the app restarts).
 const TEXT_IDS = ["folder","tmpDir","width","height","fps","gpu","outputName"];
+// On Windows the DLL path is stable and user-supplied, so persist it. On Linux
+// it can point into an ephemeral AppImage mount and must not be saved.
+if (isWindows) TEXT_IDS.push("dll");
 const SELECT_IDS = ["multiplier","interpHeight","previewFps","upscaleTo"];
 const CHECK_IDS = ["interpolate","upscale","performance","fp16","audio","vaapi","shm","sequential","gpuDecode","sceneDetect","bigPipes","lowMem","gpuUpscale","preview","gpuOverride","rememberInput"];
 const SAVE_IDS = [...TEXT_IDS, ...SELECT_IDS, ...CHECK_IDS, "flow", "input"];
@@ -470,7 +482,7 @@ function applySettings() {
   }
   // Keep derived readouts in sync with restored values.
   $("flowOut").value = Number($("flow").value).toFixed(2);
-  $("gpuField").style.display = $("gpuOverride").checked ? "block" : "none";
+  if ($("gpuField") && $("gpuOverride")) $("gpuField").style.display = $("gpuOverride").checked ? "block" : "none";
   if (data.outputName !== undefined) outputNameEdited = true;
   refreshOutputName();
   updateOutputHint();
@@ -504,12 +516,13 @@ function check(label, ok, warn) {
 async function loadDetect() {
   detected = await api("/api/detect");
   const hadSaved = applySettings();
-  // Engine paths are always from detection — never from saved settings.
-  $("dll").value = detected.dll || "";
+  // On Windows the DLL path is user-supplied and persisted; only fill it from
+  // detection when empty. Other engine paths always come from detection.
+  if (!isWindows || !$("dll").value.trim()) $("dll").value = detected.dll || "";
   $("lsfgsrc").value = detected.lsfgSrc || "";
   $("bridge").value = detected.bridge || "";
-  $("vaapi").checked = detected.vaapi === true;
-  $("lowMem").checked = detected.lowMem === true;
+  if ($("vaapi")) $("vaapi").checked = detected.vaapi === true;
+  if ($("lowMem")) $("lowMem").checked = detected.lowMem === true;
   $("checks").innerHTML =
     check(`DLL ${detected.dll ? "found" : "missing"}`, !!detected.dll) +
     check(`bridge ${detected.bridge ? "built" : "not built"}`, !!detected.bridge, true) +
@@ -555,16 +568,20 @@ function log(line) {
 
 function defaultOutputName() {
   const input = $("input").value.trim();
-  const base = (input.split("/").pop() || "video").replace(/\.[^.]+$/, "");
+  const base = (input.split(/[\\/]/).pop() || "video").replace(/\.[^.]+$/, "");
   return `${base}_lsfg.mp4`;
 }
 
 function computedOutput() {
   const folder = $("folder").value.trim();
   const name = $("outputName").value.trim() || defaultOutputName();
-  if (name.includes("/")) return name; // full path overrides the folder
+  // Windows absolute paths use backslashes and a drive letter; UNC uses \\.
+  if (/^[A-Za-z]:[\\/]/.test(name) || name.includes("\\") ||
+      name.startsWith("/") || name.startsWith("\\\\")) {
+    return name;
+  }
   if (!folder) return "";
-  return `${folder.replace(/\/$/, "")}/${name}`;
+  return `${folder.replace(/[\\/]$/, "")}/${name}`;
 }
 
 function refreshOutputName() {
@@ -621,8 +638,8 @@ $("pickInput").addEventListener("click", async () => {
   const p = await api("/api/pick", {});
   if (p.path) { acceptDroppedPath(p.path); saveSettings(); }
 });
-$("gpuOverride").addEventListener("change", () => {
-  $("gpuField").style.display = $("gpuOverride").checked ? "block" : "none";
+$("gpuOverride")?.addEventListener("change", () => {
+  if ($("gpuField") && $("gpuOverride")) $("gpuField").style.display = $("gpuOverride").checked ? "block" : "none";
   saveSettings();
 });
 $("input").addEventListener("change", () => { doProbe(); refreshOutputName(); });
@@ -693,7 +710,7 @@ $("bench").addEventListener("click", async () => {
     $("interpHeight").value = best.height ? String(best.height) : "0";
     $("flow").value = String(best.flow);
     $("flowOut").value = Number(best.flow).toFixed(2);
-    $("lowMem").checked = !!best.lowMem;
+    if ($("lowMem")) $("lowMem").checked = !!best.lowMem;
     saveSettings();
     hint.textContent = "Applied the best settings — review, then generate.";
   } catch (e) {
@@ -742,29 +759,29 @@ $("run").addEventListener("click", async () => {
       multiplier: Number($("multiplier").value),
       flow: Number($("flow").value),
       performance: $("performance").checked,
-      fp16: $("fp16").checked,
-      audio: $("audio").checked,
-      vaapi: $("vaapi").checked,
+      fp16: chk("fp16"),
+      audio: chk("audio"),
+      vaapi: chk("vaapi"),
       interpHeight: (() => {
         const v = $("interpHeight").value;
         if (v === "auto") return probedInfo && probedInfo.height > 720 ? 720 : 0;
         return Number(v) || 0;
       })(),
-      shm: $("shm").checked,
-      sequential: $("sequential").checked,
-      gpuDecode: $("gpuDecode").checked,
-      sceneDetect: $("sceneDetect").checked,
-      bigPipes: $("bigPipes").checked,
-      lowMem: $("lowMem").checked,
-      preview: $("preview").checked,
-      previewFps: Number($("previewFps").value) || 15,
-      interpolate: $("interpolate").checked,
-      upscale: $("upscale").checked,
-      gpuUpscale: $("gpuUpscale").checked,
-      upscaleTo: Number($("upscaleTo").value) || 0,
+      shm: chk("shm"),
+      sequential: chk("sequential"),
+      gpuDecode: chk("gpuDecode"),
+      sceneDetect: chk("sceneDetect"),
+      bigPipes: chk("bigPipes"),
+      lowMem: chk("lowMem"),
+      preview: chk("preview"),
+      previewFps: Number($("previewFps")?.value) || 15,
+      interpolate: chk("interpolate"),
+      upscale: chk("upscale"),
+      gpuUpscale: chk("gpuUpscale"),
+      upscaleTo: Number($("upscaleTo")?.value) || 0,
       tmpDir: $("tmpDir").value.trim(),
       duration: probedInfo?.duration || 0,
-      gpu: $("gpuOverride").checked ? $("gpu").value.trim() : "",
+      gpu: chk("gpuOverride") ? ($("gpu")?.value.trim() || "") : "",
     });
     document.querySelector(".monitor").classList.toggle("with-preview", $("preview").checked);
     if ($("preview").checked) {

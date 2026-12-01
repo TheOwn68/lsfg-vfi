@@ -12,6 +12,23 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use tauri::{Manager, State};
 
+// Child processes launched from the GUI must not steal the desktop with
+// console windows on Windows.
+#[cfg(windows)]
+fn no_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn no_console(_: &mut Command) {}
+
+fn command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+    let mut c = std::process::Command::new(program);
+    no_console(&mut c);
+    c
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Job {
@@ -180,13 +197,18 @@ fn config_dll() -> Option<String> {
                 if let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) {
                     if b > a {
                         let candidate = PathBuf::from(&line[a + 1..b]);
-                        // v1 configs point at Lossless.dll; v2 needs lsfg-vk.dll.
+                        // Linux needs the v2 lsfg-vk.dll. On Windows the
+                        // pipeline reads shaders from Lossless.dll directly,
+                        // so accept that path as-is.
                         let dll = if candidate.file_name().and_then(|n| n.to_str())
                             == Some("lsfg-vk.dll")
                         {
                             candidate
                         } else {
-                            candidate.parent().unwrap_or(Path::new("")).join("lsfg-vk.dll")
+                            #[cfg(windows)]
+                            { candidate }
+                            #[cfg(not(windows))]
+                            { candidate.parent().unwrap_or(Path::new("")).join("lsfg-vk.dll") }
                         };
                         if dll.exists() {
                             return Some(dll.to_string_lossy().into_owned());
@@ -223,6 +245,7 @@ fn clean_stale_shm(extra: &str) {
     }
 }
 
+#[cfg(unix)]
 fn shm_free() -> u64 {
     unsafe {
         let mut stat: libc::statfs = std::mem::zeroed();
@@ -231,6 +254,11 @@ fn shm_free() -> u64 {
         }
         stat.f_bsize as u64 * stat.f_bavail as u64
     }
+}
+
+#[cfg(not(unix))]
+fn shm_free() -> u64 {
+    0 // no /dev/shm on Windows — shared-memory paths are disabled
 }
 
 fn vaapi_works(ffmpeg: &Option<String>) -> bool {
@@ -242,7 +270,7 @@ fn vaapi_works(ffmpeg: &Option<String>) -> bool {
             continue;
         }
         let device = format!("vaapi=va:{}", entry.path().display());
-        let result = Command::new(ffmpeg)
+        let result = command(ffmpeg)
             .args([
                 "-v", "error",
                 "-init_hw_device", &device,
@@ -292,19 +320,38 @@ fn find_lsfg_source() -> Option<String> {
 #[tauri::command]
 fn detect(app: tauri::AppHandle) -> Detected {
     let from_config = config_dll();
+    let mut candidates = vec![
+        home().join(".local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+        home().join(".steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+        home().join("Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+        home().join(".var/app/com.valvesoftware.Steam/data/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+        home().join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+        PathBuf::from("/opt/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
+        PathBuf::from("/opt/Lossless Scaling/lsfg-vk.dll"),
+    ];
+    #[cfg(windows)]
+    {
+        let mut roots = vec![
+            "C:/Program Files (x86)".to_string(),
+            "C:/Program Files".to_string(),
+        ];
+        for key in ["ProgramFiles(x86)", "ProgramFiles"] {
+            if let Ok(v) = env::var(key) {
+                if !v.is_empty() { roots.push(v); }
+            }
+        }
+        for root in roots {
+            let dir = PathBuf::from(root).join("Steam/steamapps/common/Lossless Scaling");
+            // The Windows fork bridge reads shaders from Lossless.dll.
+            candidates.push(dir.join("Lossless.dll"));
+            candidates.push(dir.join("lsfg-vk.dll"));
+        }
+    }
     let dll = from_config.clone().or_else(|| {
-        [
-            home().join(".local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
-            home().join(".steam/steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
-            home().join("Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
-            home().join(".var/app/com.valvesoftware.Steam/data/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
-            home().join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
-            PathBuf::from("/opt/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"),
-            PathBuf::from("/opt/Lossless Scaling/lsfg-vk.dll"),
-        ]
-        .into_iter()
-        .find(|p| p.exists())
-        .map(|p| p.to_string_lossy().into_owned())
+        candidates
+            .into_iter()
+            .find(|p| p.exists())
+            .map(|p| p.to_string_lossy().into_owned())
     });
 
     let bundled = app
@@ -312,16 +359,22 @@ fn detect(app: tauri::AppHandle) -> Detected {
         .resource_dir()
         .ok()
         .and_then(|p| {
-            p.join("binaries/bridge")
+            p.join("binaries/bridge.exe")
                 .exists()
-                .then(|| p.join("binaries/bridge"))
+                .then(|| p.join("binaries/bridge.exe"))
+                .or_else(|| p.join("bridge.exe").exists().then(|| p.join("bridge.exe")))
+                .or_else(|| p.join("binaries/bridge").exists().then(|| p.join("binaries/bridge")))
                 .or_else(|| p.join("bridge").exists().then(|| p.join("bridge")))
         })
         .map(|p| p.to_string_lossy().into_owned());
 
     let bridge = bundled.or_else(|| {
-        let local = env::current_dir().ok()?.join("build/bridge");
-        local.exists().then(|| local.to_string_lossy().into_owned())
+        let dir = env::current_dir().ok()?;
+        for name in ["build/bridge.exe", "bridge.exe", "build/bridge"] {
+            let local = dir.join(name);
+            if local.exists() { return Some(local.to_string_lossy().into_owned()); }
+        }
+        None
     });
 
     let result = Detected {
@@ -348,7 +401,7 @@ fn detect(app: tauri::AppHandle) -> Detected {
 
 #[tauri::command]
 fn probe(path: String, ffprobe: Option<String>) -> Result<VideoInfo, String> {
-    let output = Command::new(ffprobe.unwrap_or_else(|| "ffprobe".into()))
+    let output = command(ffprobe.unwrap_or_else(|| "ffprobe".into()))
         .args([
             "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=width,height,r_frame_rate:format=duration",
@@ -418,6 +471,14 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         (opts.width as f64 * interp_h as f64 / opts.height as f64).round() as u32 / 2 * 2
     };
     let scaled = opts.interpolate && interp_h != opts.height;
+    // With interpolation off, the decoder passes source-resolution frames
+    // straight through — the encoder must expect that size, not the
+    // interpolation size.
+    let (encode_w, encode_h) = if opts.interpolate {
+        (interp_w, interp_h)
+    } else {
+        (opts.width, opts.height)
+    };
 
     clean_stale_shm(&opts.tmp_dir);
     let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
@@ -566,7 +627,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     encode_args.extend([
         "-f".into(), "rawvideo".into(),
         "-pix_fmt".into(), "rgba".into(),
-        "-s".into(), format!("{}x{}", interp_w, interp_h),
+        "-s".into(), format!("{}x{}", encode_w, encode_h),
         "-r".into(), format!("{}", target_fps),
         "-i".into(), if !shm_out.is_empty() { shm_out.clone() } else { "-".into() },
     ]);
@@ -597,7 +658,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         encode_args.extend([
             "-vf".into(), video_filter,
             "-c:v".into(), "libx264".into(),
-            "-preset".into(), "fast".into(),
+            "-preset".into(), if cfg!(windows) { "ultrafast" } else { "fast" }.into(),
             "-crf".into(), "18".into(),
         ]);
     }
@@ -614,14 +675,14 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         // Replace the single-output encode with a split: main file + CPU
         // preview still. Nothing changes for the default pipeline.
         let input = if shm_out.is_empty() { "-" } else { shm_out.as_str() };
-        encode_args = preview_encode_args(&opts, interp_w, interp_h, target_fps, scaled, input);
+        encode_args = preview_encode_args(&opts, encode_w, encode_h, target_fps, scaled, input);
         let _ = fs::remove_file(preview_path());
     }
 
     if !shm_in.is_empty() && !shm_out.is_empty() {
         // Full shared memory: sequential stages, each as fast as possible.
         let run_seq = |cmd: &str, args: &Vec<String>, prefix: &str| -> Result<(), String> {
-            let output = Command::new(cmd)
+            let output = command(cmd)
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -644,14 +705,14 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
             } else {
                 // Decode and generate overlap: the bridge polls the shared
                 // input file and starts on each frame as it is written.
-                let mut decode = Command::new(&opts.ffmpeg)
+                let mut decode = command(&opts.ffmpeg)
                     .args(&decode_args)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("decode: {}", e))?;
-                let mut bridge = Command::new(&opts.bridge)
+                let mut bridge = command(&opts.bridge)
                     .args(&bridge_args)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -680,21 +741,21 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         // Decode fills the shared file while the bridge maps frames as they
         // arrive and the encoder consumes the bridge's streamed output.
         let result = (|| -> Result<(), String> {
-            let mut decode = Command::new(&opts.ffmpeg)
+            let mut decode = command(&opts.ffmpeg)
                 .args(&decode_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("decode: {}", e))?;
-            let mut bridge = Command::new(&opts.bridge)
+            let mut bridge = command(&opts.bridge)
                 .args(&bridge_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("bridge: {}", e))?;
-            let mut encode = Command::new(&opts.ffmpeg)
+            let mut encode = command(&opts.ffmpeg)
                 .args(&encode_args)
                 .stdin(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -730,7 +791,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         return result;
     }
 
-    let mut decode = Command::new(&opts.ffmpeg)
+    let mut decode = command(&opts.ffmpeg)
         .args(&decode_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -741,7 +802,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     // the bridge never runs. That makes upscale-only a pure scale + encode.
     let mut bridge_opt = if opts.interpolate {
         Some(
-            Command::new(&opts.bridge)
+            command(&opts.bridge)
                 .args(&bridge_args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -753,7 +814,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         None
     };
 
-    let mut encode = Command::new(&opts.ffmpeg)
+    let mut encode = command(&opts.ffmpeg)
         .args(&encode_args)
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
@@ -888,7 +949,8 @@ fn preview_encode_args(opts: &RunOptions, iw: u32, ih: u32, out_fps: f64,
         a.extend(["-c:v".into(), "h264_vaapi".into(), "-qp".into(), "20".into()]);
         if opts.low_mem { a.extend(["-low_power".into(), "1".into()]); }
     } else {
-        a.extend(["-c:v".into(), "libx264".into(), "-preset".into(), "fast".into(),
+        a.extend(["-c:v".into(), "libx264".into(),
+                  "-preset".into(), if cfg!(windows) { "ultrafast" } else { "fast" }.into(),
                   "-crf".into(), "18".into()]);
     }
     if opts.audio {
@@ -1006,13 +1068,13 @@ fn bench_one(opts: &BenchOptions, height: u32, flow: f64, low_mem: bool,
     eargs.extend(["-y".into(), out_s]);
 
     let started = std::time::Instant::now();
-    let mut decode = Command::new(&opts.ffmpeg).args(&dargs)
+    let mut decode = command(&opts.ffmpeg).args(&dargs)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
         .map_err(|e| format!("decode: {}", e))?;
-    let mut bridge = Command::new(&opts.bridge).args(&bargs)
+    let mut bridge = command(&opts.bridge).args(&bargs)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
         .map_err(|e| format!("bridge: {}", e))?;
-    let mut encode = Command::new(&opts.ffmpeg).args(&eargs)
+    let mut encode = command(&opts.ffmpeg).args(&eargs)
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         .map_err(|e| format!("encode: {}", e))?;
 
@@ -1210,9 +1272,23 @@ fn stop(job: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn powershell_dialog(script: &str) -> Option<String> {
+    let output = command("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
+}
+
 #[tauri::command]
+#[cfg(not(windows))]
 fn pick() -> Option<String> {
-    let output = Command::new("zenity")
+    let output = command("zenity")
         .args(["--file-selection", "--title=Select video"])
         .output()
         .ok()?;
@@ -1224,8 +1300,20 @@ fn pick() -> Option<String> {
 }
 
 #[tauri::command]
+#[cfg(windows)]
+fn pick() -> Option<String> {
+    powershell_dialog(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.OpenFileDialog; \
+         $d.Title = 'Select video'; \
+         $d.Filter = 'Video files|*.mp4;*.mkv;*.webm;*.avi;*.mov;*.m4v|All files|*.*'; \
+         if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }")
+}
+
+#[tauri::command]
+#[cfg(not(windows))]
 fn pick_folder() -> Option<String> {
-    let output = Command::new("zenity")
+    let output = command("zenity")
         .args(["--file-selection", "--directory", "--title=Select output folder"])
         .output()
         .ok()?;
@@ -1237,8 +1325,25 @@ fn pick_folder() -> Option<String> {
 }
 
 #[tauri::command]
+#[cfg(windows)]
+fn pick_folder() -> Option<String> {
+    powershell_dialog(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $d.Description = 'Select output folder'; \
+         if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }")
+}
+
+#[tauri::command]
+#[cfg(not(windows))]
 fn open(path: String) {
-    let _ = Command::new("xdg-open").arg(path).spawn();
+    let _ = command("xdg-open").arg(path).spawn();
+}
+
+#[tauri::command]
+#[cfg(windows)]
+fn open(path: String) {
+    let _ = command("explorer").arg(path).spawn();
 }
 
 fn main() {
