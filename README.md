@@ -6,11 +6,21 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 
 **Verified on:** Intel UHD 620 (Gen 9) running Linux with Mesa iHD + Vulkan 1.3 + VA-API — 10-minute 480p clip at 2× completed in 2.6 minutes at a sustained ~123 fps. Other Intel Gen 9+ iGPUs should work; older GPUs without Vulkan 1.3 timeline semaphores and `hostImageCopy` will not. AMD with a software Vulkan layer, and pre-Gen-9 Intel GPUs (Bay Trail HD 400, HD 4000) are not supported.
 
+**Completely local.** The app runs entirely on your machine — no account, no telemetry, no uploads. Your videos, generated frames and settings never leave your computer; the app makes no outbound network requests. The optional one-command installer does fetch source and packages from GitHub and your distro's repositories.
+
 **Nothing from lsfg-vk is bundled.** You supply:
 
 - your `lsfg-vk.dll` (from your own copy of Lossless Scaling)
 - your lsfg-vk source tree (build-time only)
 - FFmpeg with VA-API support
+
+## What's new in 1.2.0
+
+- **Upscaling** — output at 720p, 1080p, 1440p or 4K, with a CPU Lanczos or GPU VA-API scale. Upscale-only mode skips lsfg entirely
+- **Interpolate / Upscale switches** — enable either or both, directly under the video path
+- **Custom output filename** — prefilled from the input video, editable, with full-path override
+- **Live preview controls** — GPU upscale and CPU preview moved out of Experimental; preview logs every 30 frames
+- **Responsive layout** — sticky log/controls column that fits the window with or without preview
 
 ## What's new in 1.1.0
 
@@ -155,6 +165,18 @@ The desktop app's **Find best settings** button (Advanced settings) runs a 3-sec
 | Quality | full resolution, flow ≥ 0.75 |
 
 On the UHD 620, Balanced typically picks 540p / flow 0.50 (~99 fps), Speed picks 480p / flow 0.25 (~113 fps), and Quality picks full-res / flow 0.75 (~33 fps). A full sweep takes about 30–60 seconds. The button is desktop-only; it is disabled in the dev web server.
+
+## Upscaling and output
+
+**Interpolate frames (lsfg)** is on by default. Turn it off to do **upscale-only**: decoded frames go straight to the encoder with no bridge and no DLL required, at the source frame rate.
+
+**Upscale output** is off by default. When on, choose a target of **720p, 1080p, 1440p or 4K (2160p)**. Generation still happens at the interpolation resolution; the encoder then scales straight to the target — upscaling is the second stage, after frame generation, with no double scale.
+
+**GPU upscale (VA-API)** is off by default. When on (and GPU encode is enabled), scaling uses `scale_vaapi` on the iGPU instead of FFmpeg's CPU Lanczos. On the UHD 620, 480p → 1080p scaling was ~19% faster on GPU; at 4K, GPU was 1.05 s vs 1.73 s CPU on a 3-second clip. The 4K VA-API *encode* dominates either way.
+
+**Output filename** is prefilled as `<video>_lsfg.mp4`. Edit it to rename the output, or enter a full path to override the output folder.
+
+**Live preview (CPU)** shows a downscaled stream beside the log while a job runs, with a selectable 5–30 fps rate. Above 15 fps the GUI warns that generation may slow.
 
 ## Settings
 

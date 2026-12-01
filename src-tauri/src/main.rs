@@ -88,6 +88,36 @@ struct RunOptions {
     preview: bool,
     #[serde(default)]
     preview_fps: u32,
+    #[serde(default)]
+    upscale_to: u32,
+    #[serde(default = "default_true")]
+    interpolate: bool,
+    #[serde(default)]
+    upscale: bool,
+    #[serde(default)]
+    gpu_upscale: bool,
+}
+
+fn default_true() -> bool { true }
+
+// Generate at the interpolation resolution, then scale straight to the
+// chosen output resolution. When upscaling is off, the old behaviour scales
+// back to the source resolution only.
+fn upscale_dims(opts: &RunOptions) -> (u32, u32) {
+    let h = opts.upscale_to - (opts.upscale_to % 2);
+    let w = ((opts.width as f64 * h as f64 / opts.height as f64).round() as u32) / 2 * 2;
+    (w, h)
+}
+
+fn upscale_filter(opts: &RunOptions, scaled: bool) -> String {
+    if opts.upscale && opts.upscale_to > 0 {
+        let (w, h) = upscale_dims(opts);
+        format!("scale={}:{}:flags=lanczos,", w, h)
+    } else if opts.interpolate && scaled {
+        format!("scale={}:{}:flags=lanczos,", opts.width, opts.height)
+    } else {
+        String::new()
+    }
 }
 
 #[derive(Serialize)]
@@ -353,7 +383,6 @@ fn read_stderr(child: &mut Child, job: Arc<Mutex<Job>>, prefix: &str) {
             let reader = io::BufReader::new(stderr);
             for line in reader.lines().flatten() {
                 let line = line.trim();
-                // Generation progress plus any ffmpeg errors; hide frame stats.
                 let is_error = line.starts_with('[')
                     || line.to_lowercase().contains("error")
                     || line.to_lowercase().contains("failed");
@@ -366,11 +395,13 @@ fn read_stderr(child: &mut Child, job: Arc<Mutex<Job>>, prefix: &str) {
 }
 
 fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &str) -> Result<(), String> {
-    for (name, path) in [
-        ("input", opts.input.as_str()),
-        ("DLL", opts.dll.as_str()),
-        ("bridge", opts.bridge.as_str()),
-    ] {
+    // Upscale-only never launches lsfg, so no DLL or bridge is required.
+    let mut required = vec![("input", opts.input.as_str())];
+    if opts.interpolate {
+        required.push(("DLL", opts.dll.as_str()));
+        required.push(("bridge", opts.bridge.as_str()));
+    }
+    for (name, path) in required {
         if !exists(path) {
             return Err(format!("{} not found: {}", name, path));
         }
@@ -386,7 +417,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     } else {
         (opts.width as f64 * interp_h as f64 / opts.height as f64).round() as u32 / 2 * 2
     };
-    let scaled = interp_h != opts.height;
+    let scaled = opts.interpolate && interp_h != opts.height;
 
     clean_stale_shm(&opts.tmp_dir);
     let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
@@ -395,9 +426,10 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     let free = shm_free();
     let eight_gib = 8u64 * 1024 * 1024 * 1024;
     // Pre-allocation catches real quota failures, so a small margin is enough.
-    let full_shm = opts.sequential || (opts.shm && output_bytes < eight_gib
-        && free > (input_bytes + output_bytes).saturating_mul(11) / 10);
-    let input_shm = opts.shm && !full_shm && free > input_bytes.saturating_mul(2);
+    let full_shm = opts.interpolate && (opts.sequential || (opts.shm && output_bytes < eight_gib
+        && free > (input_bytes + output_bytes).saturating_mul(11) / 10));
+    let input_shm = opts.interpolate && opts.shm && !full_shm
+        && free > input_bytes.saturating_mul(2);
     let (mut shm_in, mut shm_out) = (String::new(), String::new());
     if full_shm || input_shm {
         let tag = format!("{}-{}", std::process::id(),
@@ -455,7 +487,11 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         }
     }
 
-    let target_fps = opts.fps * opts.multiplier as f64;
+    let target_fps = if opts.interpolate {
+        opts.fps * opts.multiplier as f64
+    } else {
+        opts.fps
+    };
     let mut bridge_args: Vec<String> = vec![
         "--dll".into(), opts.dll.clone(),
         "--width".into(), interp_w.to_string(),
@@ -497,6 +533,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         decode_args.extend([
             "-v".into(), if opts.scene_detect { "info".into() } else { "error".into() },
             "-progress".into(), "pipe:2".into(), "-nostats".into(),
+        "-stats_period".into(), "0.1".into(),
             "-y".into(), "-i".into(), opts.input.clone(),
         ]);
         let mut filters: Vec<String> = Vec::new();
@@ -518,6 +555,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     let mut encode_args: Vec<String> = vec![
         "-v".into(), "error".into(),
         "-progress".into(), "pipe:2".into(), "-nostats".into(),
+        "-stats_period".into(), "0.1".into(),
     ];
     if opts.vaapi {
         encode_args.extend([
@@ -536,14 +574,19 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     if opts.audio {
         encode_args.extend(["-i".into(), opts.input.clone()]);
     }
-    let upscale = if scaled {
-        format!("scale={}:{}:flags=lanczos,", opts.width, opts.height)
+    let upscale = upscale_filter(&opts, scaled);
+    let gpu_scale = opts.vaapi && opts.gpu_upscale && opts.upscale && opts.upscale_to > 0;
+    let video_filter = if gpu_scale {
+        let (w, h) = upscale_dims(&opts);
+        format!("format=nv12,hwupload,scale_vaapi=w={}:h={}", w, h)
+    } else if opts.vaapi {
+        format!("{}format=nv12,hwupload", upscale)
     } else {
-        String::new()
+        format!("{}format=yuv420p", upscale)
     };
     if opts.vaapi {
         encode_args.extend([
-            "-vf".into(), format!("{}format=nv12,hwupload", upscale),
+            "-vf".into(), video_filter,
             "-c:v".into(), "h264_vaapi".into(),
             "-qp".into(), "20".into(),
         ]);
@@ -552,7 +595,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         }
     } else {
         encode_args.extend([
-            "-vf".into(), format!("{}format=yuv420p", upscale),
+            "-vf".into(), video_filter,
             "-c:v".into(), "libx264".into(),
             "-preset".into(), "fast".into(),
             "-crf".into(), "18".into(),
@@ -660,7 +703,8 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
 
             read_stderr(&mut decode, job.clone(), "decode");
             read_stderr(&mut bridge, job.clone(), "bridge");
-            read_stderr(&mut encode, job.clone(), "encode");
+            read_stderr(&mut encode, job.clone(),
+                if opts.interpolate { "encode" } else { "upscale" });
 
             let mut bout = bridge.stdout.take().unwrap();
             let mut ein = encode.stdin.take().unwrap();
@@ -693,13 +737,21 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         .spawn()
         .map_err(|e| format!("ffmpeg decode: {}", e))?;
 
-    let mut bridge = Command::new(&opts.bridge)
-        .args(&bridge_args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("bridge: {}", e))?;
+    // With interpolation off, decoded frames go straight to the encoder —
+    // the bridge never runs. That makes upscale-only a pure scale + encode.
+    let mut bridge_opt = if opts.interpolate {
+        Some(
+            Command::new(&opts.bridge)
+                .args(&bridge_args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("bridge: {}", e))?,
+        )
+    } else {
+        None
+    };
 
     let mut encode = Command::new(&opts.ffmpeg)
         .args(&encode_args)
@@ -708,44 +760,72 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         .spawn()
         .map_err(|e| format!("ffmpeg encode: {}", e))?;
 
-    // Pipe decode stdout -> bridge stdin
+    // Conveyor belt 1: decode -> bridge, or decode -> encode when no lsfg.
     let mut dout = decode.stdout.take().unwrap();
-    let mut bin = bridge.stdin.take().unwrap();
-    let pipe1 = thread::spawn(move || {
-        let _ = io::copy(&mut dout, &mut bin);
-    });
+    let pipe1 = if let Some(bridge) = bridge_opt.as_mut() {
+        let mut bin = bridge.stdin.take().unwrap();
+        Some(thread::spawn(move || { let _ = io::copy(&mut dout, &mut bin); }))
+    } else {
+        // Upscale-only: count raw frames as they flow to the encoder so the
+        // log reports exact 30-frame milestones, like the bridge does.
+        let mut ein = encode.stdin.take().unwrap();
+        let job = job.clone();
+        let frame_bytes = opts.width as u64 * opts.height as u64 * 4;
+        let started = std::time::Instant::now();
+        Some(thread::spawn(move || {
+            let mut buf = [0u8; 64 * 1024];
+            let mut total = 0u64;
+            let mut next = 30u64;
+            loop {
+                match dout.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if ein.write_all(&buf[..n]).is_err() { break; }
+                        total += n as u64;
+                        while total >= next * frame_bytes {
+                            let fps = next as f64
+                                / started.elapsed().as_secs_f64().max(0.001);
+                            Job::push(&job,
+                                format!("[upscale] {} frames, {:.1} fps", next, fps));
+                            next += 30;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }))
+    };
 
-    // Pipe bridge stdout -> encode stdin
-    let mut bout = bridge.stdout.take().unwrap();
-    let mut ein = encode.stdin.take().unwrap();
-    let pipe2 = thread::spawn(move || {
-        let _ = io::copy(&mut bout, &mut ein);
+    // Conveyor belt 2: bridge -> encode (only when lsfg is running).
+    let pipe2 = bridge_opt.as_mut().map(|bridge| {
+        let mut bout = bridge.stdout.take().unwrap();
+        let mut ein = encode.stdin.take().unwrap();
+        thread::spawn(move || { let _ = io::copy(&mut bout, &mut ein); })
     });
 
     read_stderr(&mut decode, job.clone(), "decode");
-    let _ = decode.stderr.take();
-    read_stderr(&mut bridge, job.clone(), "bridge");
-    let _ = bridge.stderr.take();
+    if let Some(bridge) = bridge_opt.as_mut() {
+        read_stderr(bridge, job.clone(), "bridge");
+    }
     read_stderr(&mut encode, job.clone(), "encode");
-    let _ = encode.stderr.take();
 
     // Wrap children so Stop can kill them while this thread waits on encode.
     let decode = Arc::new(Mutex::new(decode));
-    let bridge = Arc::new(Mutex::new(bridge));
     let encode = Arc::new(Mutex::new(encode));
+    let mut kids = vec![decode.clone(), encode.clone()];
+    if let Some(bridge) = bridge_opt {
+        kids.push(Arc::new(Mutex::new(bridge)));
+    }
     if let Ok(mut map) = state.children.lock() {
-        map.insert(
-            id.to_string(),
-            vec![decode.clone(), bridge.clone(), encode.clone()],
-        );
+        map.insert(id.to_string(), kids);
     }
 
     let status = {
         let mut enc = encode.lock().map_err(|e| e.to_string())?;
         enc.wait().map_err(|e| e.to_string())?
     };
-    let _ = pipe1.join();
-    let _ = pipe2.join();
+    if let Some(p) = pipe1 { let _ = p.join(); }
+    if let Some(p) = pipe2 { let _ = p.join(); }
     let _ = state.children.lock().map(|mut m| m.remove(id));
 
     if status.success() {
@@ -768,12 +848,11 @@ fn preview_path() -> PathBuf {
 
 fn preview_encode_args(opts: &RunOptions, iw: u32, ih: u32, out_fps: f64,
                        scaled: bool, input: &str) -> Vec<String> {
-    let upscale = if scaled {
-        format!("scale={}:{}:flags=lanczos,", opts.width, opts.height)
-    } else {
-        String::new()
-    };
-    let main_filter = if opts.vaapi {
+    let upscale = upscale_filter(&opts, scaled);
+    let main_filter = if opts.vaapi && opts.gpu_upscale && opts.upscale && opts.upscale_to > 0 {
+        let (w, h) = upscale_dims(&opts);
+        format!("format=nv12,hwupload,scale_vaapi=w={}:h={}", w, h)
+    } else if opts.vaapi {
         format!("{}format=nv12,hwupload", upscale)
     } else {
         format!("{}format=yuv420p", upscale)
@@ -783,7 +862,11 @@ fn preview_encode_args(opts: &RunOptions, iw: u32, ih: u32, out_fps: f64,
         "[0:v]split=2[main][prev];[main]{}[vout];[prev]scale=854:480,fps={},format=yuvj420p[vprev]",
         main_filter, rate);
 
-    let mut a: Vec<String> = vec!["-v".into(), "error".into()];
+    let mut a: Vec<String> = vec![
+        "-v".into(), "error".into(),
+        "-progress".into(), "pipe:2".into(), "-nostats".into(),
+        "-stats_period".into(), "0.1".into(),
+    ];
     if opts.vaapi {
         a.extend([
             "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),

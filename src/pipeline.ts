@@ -21,6 +21,10 @@ export interface RunOptions {
   audio: boolean;
   vaapi: boolean;
   interpHeight: number; // 0 = full resolution
+  upscaleTo?: number; // 0 = off, otherwise output height in pixels
+  interpolate?: boolean; // false = pass frames through without lsfg
+  upscale?: boolean;
+  gpuUpscale?: boolean;
   shm: boolean;
   duration: number;
   sequential: boolean;
