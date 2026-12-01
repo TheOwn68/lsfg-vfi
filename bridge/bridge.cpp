@@ -5,6 +5,10 @@
 #include <lsfg-vk/lsfgvk.hpp>
 #include <vk>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -22,10 +26,24 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/types.h>
+// Anonymous pipes use CRT file descriptors on Windows (MinGW already
+// defines STDIN_FILENO / STDOUT_FILENO as 0 / 1).
+#define write  _write
+#define read   _read
+#define close  _close
+#define open   _open
+#define ftruncate _chsize_s
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #ifndef F_SETPIPE_SZ
 #define F_SETPIPE_SZ 1031
@@ -100,19 +118,48 @@ Options parseArgs(int argc, char** argv) {
     return opts;
 }
 
+static bool gHostImageCopy{false};
+
 vk::UniqueDevice createDevice(
     vk::detail::DispatchLoaderDynamic& dld,
     const vk::PhysicalDevice& physdev
 ) {
-    constexpr std::array<const char*, 2> extensions{
+#ifdef _WIN32
+    constexpr std::array<const char*, 2> wanted{
+        vk::KHRExternalMemoryWin32ExtensionName,
+        vk::KHRExternalSemaphoreWin32ExtensionName
+    };
+#else
+    constexpr std::array<const char*, 2> wanted{
         vk::KHRExternalMemoryFdExtensionName,
         vk::KHRExternalSemaphoreFdExtensionName
     };
+#endif
+    std::vector<const char*> extensions;
+    for (const char* name : wanted) {
+        const bool present{std::any_of(
+            physdev.enumerateDeviceExtensionProperties(nullptr, dld).begin(),
+            physdev.enumerateDeviceExtensionProperties(nullptr, dld).end(),
+            [name](const vk::ExtensionProperties& p) {
+                return std::string(p.extensionName.data()) == name;
+            })};
+        if (present) extensions.push_back(name);
+        else std::cerr << "[bridge] missing device extension: " << name << "\n";
+    }
+    // hostImageCopy is a Vulkan 1.4 feature. Older drivers (e.g. the Windows
+    // UHD 620 at 1.3.215) need the staging-buffer fallback instead.
+    const auto deviceApiVersion{physdev.getProperties(dld).apiVersion};
+    gHostImageCopy = deviceApiVersion >= VK_API_VERSION_1_4;
+    if (!gHostImageCopy) {
+        std::cerr << "[bridge] Vulkan " << VK_VERSION_MAJOR(deviceApiVersion)
+                  << "." << VK_VERSION_MINOR(deviceApiVersion)
+                  << " — using staging-buffer image copy\n";
+    }
     vk::PhysicalDeviceVulkan14Features vk14Info{
         .hostImageCopy = vk::True,
     };
-    const vk::PhysicalDeviceVulkan12Features vk12Info{
-        .pNext = &vk14Info,
+    vk::PhysicalDeviceVulkan12Features vk12Info{
+        .pNext = gHostImageCopy ? static_cast<void*>(&vk14Info) : nullptr,
         .timelineSemaphore = vk::True
     };
     const float queuePriority{1.0F};
@@ -121,16 +168,49 @@ vk::UniqueDevice createDevice(
         .queueCount = 1,
         .pQueuePriorities = &queuePriority
     };
-    const vk::DeviceCreateInfo deviceInfo{
-        .pNext = &vk12Info,
-        .queueCreateInfoCount = 1,
-        .pQueueCreateInfos = &queueInfo,
-        .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
-        .ppEnabledExtensionNames = extensions.data(),
+    const std::vector<const char*> noExtensions;
+    auto info = [&](void* pNext, const std::vector<const char*>& exts) {
+        return vk::DeviceCreateInfo{
+            .pNext = pNext,
+            .queueCreateInfoCount = 1,
+            .pQueueCreateInfos = &queueInfo,
+            .enabledExtensionCount = static_cast<uint32_t>(exts.size()),
+            .ppEnabledExtensionNames = exts.empty() ? nullptr : exts.data(),
+        };
     };
-    auto device{physdev.createDeviceUnique(deviceInfo, nullptr, dld)};
-    dld.init(*device);
-    return device;
+    auto attempt = [&](const char* label, const vk::DeviceCreateInfo& cfg)
+        -> std::optional<vk::UniqueDevice> {
+        std::cerr << "[bridge] trying " << label << " (" << cfg.enabledExtensionCount
+                  << " extensions, pNext=" << (cfg.pNext ? "yes" : "no") << ")\n";
+        try {
+            return physdev.createDeviceUnique(cfg, nullptr, dld);
+        } catch (const vk::SystemError& e) {
+            std::cerr << "[bridge] createDevice " << label << " failed: " << e.what() << "\n";
+            return std::nullopt;
+        } catch (const std::exception& e) {
+            std::cerr << "[bridge] createDevice " << label << " failed (std): " << e.what() << "\n";
+            return std::nullopt;
+        } catch (...) {
+            std::cerr << "[bridge] createDevice " << label << " failed (unknown)\n";
+            return std::nullopt;
+        }
+    };
+    // Prefer the full config; older drivers reject parts of it, so find the
+    // richest one they accept and report exactly where the boundary is.
+    for (const auto& [label, cfg] : {
+             std::pair<const char*, vk::DeviceCreateInfo>{
+                 "features+extensions", info(&vk12Info, extensions)},
+             {"extensions", info(nullptr, extensions)},
+             {"features", info(&vk12Info, noExtensions)},
+             {"plain", info(nullptr, noExtensions)},
+         }) {
+        if (auto device{attempt(label, cfg)}) {
+            std::cerr << "[bridge] device created with " << label << "\n";
+            dld.init(**device);
+            return std::move(*device);
+        }
+    }
+    fail("No acceptable Vulkan device configuration");
 }
 
 std::pair<vk::UniqueImage, vk::UniqueDeviceMemory> importImage(
@@ -141,7 +221,7 @@ std::pair<vk::UniqueImage, vk::UniqueDeviceMemory> importImage(
     uint32_t height,
     vk::Format format,
     uint32_t layers,
-    int fd
+    lsfgvk::ShareHandle fd
 ) {
     auto image{vkhelper::createImage(
         dld, device, {width, height}, format, layers,
@@ -150,11 +230,19 @@ std::pair<vk::UniqueImage, vk::UniqueDeviceMemory> importImage(
     const auto requirements{device.getImageMemoryRequirements(*image, dld)};
 
     const vk::MemoryDedicatedAllocateInfo dedicatedInfo{.image = *image};
+#ifdef _WIN32
+    const vk::ImportMemoryWin32HandleInfoKHR importInfo{
+        .pNext = &dedicatedInfo,
+        .handleType = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueWin32,
+        .handle = fd
+    };
+#else
     const vk::ImportMemoryFdInfoKHR importInfo{
         .pNext = &dedicatedInfo,
         .handleType = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd,
         .fd = fd
     };
+#endif
     auto memory{vkhelper::allocateMemory(
         dld, device, physdev, requirements.size, requirements.memoryTypeBits,
         false, &importInfo
@@ -235,6 +323,183 @@ void readbackFrame(
     device.copyImageToMemory(copyInfo, dld);
 }
 
+// Vulkan 1.3 fallback for the 1.4 host-image-copy calls above: stage frames
+// through a host-visible buffer with ordinary transfer commands.
+struct CopyCtx {
+    vk::Queue queue;
+    vk::UniqueCommandPool pool;
+    vk::UniqueCommandBuffer cmd;
+    vk::UniqueBuffer buffer;
+    vk::UniqueDeviceMemory memory;
+    uint8_t* mapped{nullptr};
+};
+
+CopyCtx makeCopyCtx(
+    const vk::detail::DispatchLoaderDynamic& dld,
+    const vk::Device& device,
+    const vk::PhysicalDevice& physdev,
+    vk::DeviceSize bytes
+) {
+    CopyCtx c;
+    c.queue = device.getQueue(0, 0, dld);
+    c.pool = device.createCommandPoolUnique(
+        vk::CommandPoolCreateInfo{
+            .flags = vk::CommandPoolCreateFlagBits::eTransient,
+            .queueFamilyIndex = 0,
+        }, nullptr, dld);
+    c.cmd = std::move(device.allocateCommandBuffersUnique(
+        vk::CommandBufferAllocateInfo{
+            .commandPool = *c.pool,
+            .level = vk::CommandBufferLevel::ePrimary,
+            .commandBufferCount = 1,
+        }, dld).front());
+    c.buffer = device.createBufferUnique(
+        vk::BufferCreateInfo{
+            .size = bytes,
+            .usage = vk::BufferUsageFlagBits::eTransferSrc
+                   | vk::BufferUsageFlagBits::eTransferDst,
+        }, nullptr, dld);
+    const auto req{device.getBufferMemoryRequirements(*c.buffer, dld)};
+    c.memory = vkhelper::allocateMemory(
+        dld, device, physdev, req.size, req.memoryTypeBits, true);
+    device.bindBufferMemory(*c.buffer, *c.memory, 0, dld);
+    c.mapped = static_cast<uint8_t*>(device.mapMemory(*c.memory, 0, bytes, {}, dld));
+    if (!c.mapped) fail("Cannot map staging buffer");
+    return c;
+}
+
+void imageBarrier(
+    vk::CommandBuffer cmd,
+    const vk::detail::DispatchLoaderDynamic& dld,
+    const vk::Image& image,
+    uint32_t layers,
+    vk::AccessFlags src,
+    vk::AccessFlags dst,
+    vk::ImageLayout oldLayout,
+    vk::ImageLayout newLayout,
+    vk::PipelineStageFlags srcStage,
+    vk::PipelineStageFlags dstStage
+) {
+    const vk::ImageMemoryBarrier barrier{
+        .srcAccessMask = src,
+        .dstAccessMask = dst,
+        .oldLayout = oldLayout,
+        .newLayout = newLayout,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange = {
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = layers,
+        },
+    };
+    cmd.pipelineBarrier(srcStage, dstStage, {}, {}, {}, barrier, dld);
+}
+
+void transitionToGeneral13(
+    const CopyCtx& c,
+    const vk::Device& device,
+    const vk::detail::DispatchLoaderDynamic& dld,
+    const vk::Image& image,
+    uint32_t layers
+) {
+    (void)device;
+    auto cmd{*c.cmd};
+    cmd.reset({}, dld);
+    cmd.begin(vk::CommandBufferBeginInfo{
+        .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}, dld);
+    imageBarrier(cmd, dld, image, layers, {},
+                 vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite,
+                 vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
+                 vk::PipelineStageFlagBits::eTopOfPipe,
+                 vk::PipelineStageFlagBits::eAllCommands);
+    cmd.end(dld);
+    const vk::SubmitInfo submit{.commandBufferCount = 1, .pCommandBuffers = &cmd};
+    c.queue.submit(submit, nullptr, dld);
+    c.queue.waitIdle(dld);
+}
+
+void uploadFrame13(
+    const CopyCtx& c,
+    const vk::Device& device,
+    const vk::detail::DispatchLoaderDynamic& dld,
+    const vk::Image& image,
+    uint32_t width,
+    uint32_t height,
+    uint32_t layer,
+    const std::vector<uint8_t>& pixels
+) {
+    std::memcpy(c.mapped, pixels.data(), pixels.size());
+    auto cmd{*c.cmd};
+    cmd.reset({}, dld);
+    cmd.begin(vk::CommandBufferBeginInfo{
+        .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}, dld);
+    imageBarrier(cmd, dld, image, 1, {}, vk::AccessFlagBits::eTransferWrite,
+                 vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                 vk::PipelineStageFlagBits::eTopOfPipe,
+                 vk::PipelineStageFlagBits::eTransfer);
+    const vk::BufferImageCopy region{
+        .bufferOffset = 0,
+        .bufferRowLength = 0,
+        .bufferImageHeight = 0,
+        .imageSubresource = {
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .baseArrayLayer = layer,
+            .layerCount = 1,
+        },
+        .imageOffset = {0, 0, 0},
+        .imageExtent = {width, height, 1},
+    };
+    cmd.copyBufferToImage(*c.buffer, image, vk::ImageLayout::eTransferDstOptimal, 1, &region, dld);
+    imageBarrier(cmd, dld, image, 1, vk::AccessFlagBits::eTransferWrite,
+                 vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite,
+                 vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eGeneral,
+                 vk::PipelineStageFlagBits::eTransfer,
+                 vk::PipelineStageFlagBits::eAllCommands);
+    cmd.end(dld);
+    const vk::SubmitInfo submit{.commandBufferCount = 1, .pCommandBuffers = &cmd};
+    c.queue.submit(submit, nullptr, dld);
+    c.queue.waitIdle(dld);
+}
+
+void readbackFrame13(
+    const CopyCtx& c,
+    const vk::Device& device,
+    const vk::detail::DispatchLoaderDynamic& dld,
+    const vk::Image& image,
+    uint32_t width,
+    uint32_t height,
+    std::vector<uint8_t>& pixels
+) {
+    auto cmd{*c.cmd};
+    cmd.reset({}, dld);
+    cmd.begin(vk::CommandBufferBeginInfo{
+        .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}, dld);
+    // lsfg leaves the destination image in eGeneral; copying directly from
+    // that layout avoids disturbing its pipeline state.
+    const vk::BufferImageCopy region{
+        .bufferOffset = 0,
+        .bufferRowLength = 0,
+        .bufferImageHeight = 0,
+        .imageSubresource = {
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+        .imageOffset = {0, 0, 0},
+        .imageExtent = {width, height, 1},
+    };
+    cmd.copyImageToBuffer(image, vk::ImageLayout::eGeneral, *c.buffer, 1, &region, dld);
+    cmd.end(dld);
+    const vk::SubmitInfo submit{.commandBufferCount = 1, .pCommandBuffers = &cmd};
+    c.queue.submit(submit, nullptr, dld);
+    c.queue.waitIdle(dld);
+    std::memcpy(pixels.data(), c.mapped, pixels.size());
+}
+
 void writeAll(int fd, const std::vector<uint8_t>& data) {
     size_t offset{0};
     while (offset < data.size()) {
@@ -251,6 +516,10 @@ struct SharedWriter {
     size_t offset{0};
 
     SharedWriter(const std::string& path, size_t bytes) {
+#ifdef _WIN32
+        (void)path; (void)bytes;
+        fail("Shared memory output is not supported on Windows");
+#else
         fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
         if (fd < 0) fail("Cannot create shared output file: " + path);
         if (::ftruncate(fd, static_cast<off_t>(bytes)) != 0)
@@ -259,6 +528,7 @@ struct SharedWriter {
         if (map == MAP_FAILED) fail("Cannot mmap shared output file");
         data = static_cast<uint8_t*>(map);
         size = bytes;
+#endif
     }
 
     void write(const std::vector<uint8_t>& frame) {
@@ -268,8 +538,10 @@ struct SharedWriter {
     }
 
     ~SharedWriter() {
+#ifndef _WIN32
         if (data) ::munmap(data, size);
         if (fd >= 0) ::close(fd);
+#endif
     }
 };
 
@@ -279,20 +551,34 @@ struct SharedReader {
     size_t mapped{0};
 
     explicit SharedReader(const std::string& path) {
+#ifdef _WIN32
+        (void)path;
+        fail("Shared memory input is not supported on Windows");
+#else
         fd = ::open(path.c_str(), O_RDONLY);
         if (fd < 0) fail("Cannot open shared input file: " + path);
+#endif
     }
 
     void grow(size_t bytes) {
+#ifdef _WIN32
+        (void)bytes;
+        fail("Shared memory input is not supported on Windows");
+#else
         if (bytes <= mapped) return;
         if (data) ::munmap(data, mapped);
         void* map = ::mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
         if (map == MAP_FAILED) fail("Cannot mmap shared input file");
         data = static_cast<uint8_t*>(map);
         mapped = bytes;
+#endif
     }
 
     const uint8_t* frame(size_t index, size_t frameBytes) {
+#ifdef _WIN32
+        (void)index; (void)frameBytes;
+        fail("Shared memory input is not supported on Windows");
+#else
         const size_t needed{(index + 1) * frameBytes};
         struct stat st{};
         if (::fstat(fd, &st) != 0) fail("Cannot stat shared input file");
@@ -316,11 +602,14 @@ struct SharedReader {
         }
         grow(needed);
         return data + index * frameBytes;
+#endif
     }
 
     ~SharedReader() {
+#ifndef _WIN32
         if (data) ::munmap(data, mapped);
         if (fd >= 0) ::close(fd);
+#endif
     }
 };
 
@@ -338,6 +627,12 @@ bool readExact(int fd, std::vector<uint8_t>& data, size_t size) {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    // Raw RGBA frames contain arbitrary bytes; text mode would treat 0x1A
+    // as EOF and stop generation immediately.
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     try {
         const Options opts{parseArgs(argc, argv)};
 
@@ -345,6 +640,11 @@ int main(int argc, char** argv) {
         auto vkInstance{vkhelper::createInstance(dld, "lsfg-vfi", vk::ApiVersion14)};
         auto physdev{vkhelper::findPhysicalDevice(dld, *vkInstance, opts.gpu)};
         auto device{createDevice(dld, physdev)};
+        std::cerr << "[bridge] createDevice returned\n";
+        const vk::DeviceSize stagingBytes{
+            static_cast<vk::DeviceSize>(opts.width) * opts.height * 4 * 2};
+        std::optional<CopyCtx> copy;
+        if (!gHostImageCopy) copy.emplace(makeCopyCtx(dld, *device, physdev, stagingBytes));
 
         std::cerr << "[bridge] Initializing lsfg on " << opts.width << "x" << opts.height
                   << " flow=" << opts.flow << " x" << opts.multiplier
@@ -367,8 +667,13 @@ int main(int argc, char** argv) {
             dld, *device, physdev, opts.width, opts.height,
             vk::Format::eR8G8B8A8Unorm, 1, fds.destinationFd
         );
-        transitionToGeneral(*device, dld, *source, 2);
-        transitionToGeneral(*device, dld, *destination, 1);
+        if (copy) {
+            transitionToGeneral13(*copy, *device, dld, *source, 2);
+            transitionToGeneral13(*copy, *device, dld, *destination, 1);
+        } else {
+            transitionToGeneral(*device, dld, *source, 2);
+            transitionToGeneral(*device, dld, *destination, 1);
+        }
 
         // Import lsfg's timeline semaphore so each generated frame can be
         // read back before the next one overwrites the destination image.
@@ -384,6 +689,7 @@ int main(int argc, char** argv) {
         uint64_t frameIndex{0};
         const auto start{std::chrono::steady_clock::now()};
 
+#ifndef _WIN32
         bool useBigPipes{opts.bigPipes};
         if (useBigPipes) {
             // Low-RAM guard: skip if less than 256 MB available.
@@ -422,6 +728,9 @@ int main(int argc, char** argv) {
                       << (inSize > 0 ? inSize / 1024 : 0) << " KB, out "
                       << (outSize > 0 ? outSize / 1024 : 0) << " KB\n";
         }
+#else
+        bool useBigPipes{false}; // pipe resizing is Linux-only
+#endif
 
         using Clock = std::chrono::steady_clock;
         using Ms = std::chrono::duration<double, std::milli>;
@@ -468,8 +777,13 @@ int main(int argc, char** argv) {
             if (!reader)
                 readMs += std::chrono::duration_cast<Ms>(Clock::now() - lastEnd).count();
             measure([&] {
-                uploadFrame(*device, dld, *source, opts.width, opts.height,
-                            static_cast<uint32_t>(frameIndex % 2), input);
+                if (copy) {
+                    uploadFrame13(*copy, *device, dld, *source, opts.width, opts.height,
+                                  static_cast<uint32_t>(frameIndex % 2), input);
+                } else {
+                    uploadFrame(*device, dld, *source, opts.width, opts.height,
+                                static_cast<uint32_t>(frameIndex % 2), input);
+                }
             }, uploadMs);
 
             for (uint32_t j = 0; j < generated; j++) {
@@ -503,8 +817,12 @@ int main(int argc, char** argv) {
 
                 if (frameIndex > 0) {
                     measure([&] {
-                        readbackFrame(*device, dld, *destination,
-                                      opts.width, opts.height, output);
+                        if (copy) {
+                            ctx.readback(output);
+                        } else {
+                            readbackFrame(*device, dld, *destination,
+                                          opts.width, opts.height, output);
+                        }
                     }, readbackMs);
                     measure([&] { emit(output); }, writeMs);
                 } else {

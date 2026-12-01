@@ -1,6 +1,8 @@
 # Build artifacts
 build/
+windows/build/
 dist/
+src-tauri/gen/schemas/windows-schema.json
 src-tauri/target/
 src-tauri/binaries/
 
@@ -15,3 +17,5 @@ src-tauri/binaries/
 
 # JS deps
 node_modules/
+
+windows/dist/
