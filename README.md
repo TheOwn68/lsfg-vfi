@@ -28,7 +28,7 @@ Point the DLL field at your own **Lossless.dll** (from Lossless Scaling). The Wi
 
 Windows interpolation ran at roughly 37 fps on a 480p 2× test clip; upscale-only is faster. VA-API is Linux-only, so encoding uses software x264 with an ultrafast preset.
 
-⚠️ This is a beta: **not all features were tested on Windows**. Benchmark mode, audio muxing, drag-and-drop, scene detection, custom GPU selection and the experimental Linux options are unverified on Windows. Report anything broken.
+⚠️ This is a beta: **not all features were tested on Windows**. Benchmark mode, audio muxing, scene detection, custom GPU selection and the experimental Linux options are unverified on Windows. Report anything broken.
 
 ⚠️ The Windows bridge is derived from the GPL-3.0 lsfg-vk Windows fork. The zip includes the GPL license and a `SOURCE` folder with our bridge source and the patched fork files; the rest of the fork source is at <https://github.com/56TR/lsfg-vk-windows>.
 
