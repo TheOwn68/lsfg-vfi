@@ -1,4 +1,4 @@
-# Windows port — work in progress (local branch, nothing pushed)
+# Windows port — work in progress
 
 ## Current Windows bridge
 
