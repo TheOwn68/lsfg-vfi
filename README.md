@@ -6,6 +6,8 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 
 **Verified on:** Intel UHD 620 (Gen 9) running Linux with Mesa iHD + Vulkan 1.3 + VA-API — 10-minute 480p clip at 2× completed in 2.6 minutes at a sustained ~123 fps. Other Intel Gen 9+ iGPUs should work; older GPUs without Vulkan 1.3 timeline semaphores and `hostImageCopy` will not. AMD with a software Vulkan layer, and pre-Gen-9 Intel GPUs (Bay Trail HD 400, HD 4000) are not supported.
 
+**lsfg-vk 1.x and 2.0 are both supported.** The bridge adapts to the 2.0 API (raw file-descriptor fields and no `Context::readback`), so the AUR 2.0 build works without pinning an older source tree.
+
 **Completely local.** The app runs entirely on your machine — no account, no telemetry, no uploads. Your videos, generated frames and settings never leave your computer; the app makes no outbound network requests. The optional one-command installer does fetch source and packages from GitHub and your distro's repositories.
 
 **Nothing from lsfg-vk is bundled.** You supply:
@@ -14,21 +16,21 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 - your lsfg-vk source tree (build-time only)
 - FFmpeg with VA-API support
 
-## Windows beta (1.3.0-beta.2)
+## Windows beta (1.3.0-beta.3)
 
-A Windows build is available as a **beta** release asset: `lsfg-vfi-1.3.0-beta.2-windows-x86_64.zip`.
+A Windows build is available as a **beta** release asset: `lsfg-vfi-1.3.0-beta.3-windows-x86_64.zip`.
 
 Unzip it anywhere, keep `lsfg-vfi.exe`, `bridge.exe` and `WebView2Loader.dll` together, and run `lsfg-vfi.exe`. You need:
 
-- **Windows 10 or 11** with a Vulkan 1.3-capable GPU (tested on Intel UHD 620)
+- Windows 10 or 11 with a Vulkan 1.3-capable GPU (tested on Intel UHD 620)
 - The WebView2 runtime (already present on most Windows 10 and 11 installs)
 - `ffmpeg.exe` and `ffprobe.exe` in your PATH
 
 Point the DLL field at your own **Lossless.dll** (from Lossless Scaling). The Windows bridge uses the lsfg-vk Windows fork's single-device Vulkan path and reads shaders from `Lossless.dll`; `lsfg-vk.dll` is not used on Windows.
 
-Windows interpolation ran at roughly 37 fps on a 480p 2× test clip; upscale-only is faster. VA-API is Linux-only, so encoding uses software x264 with an ultrafast preset.
+Windows interpolation ran at roughly 40 fps on a 852×480 2× test clip; upscale-only is faster. VA-API is Linux-only, so encoding uses software x264 with an ultrafast preset.
 
-⚠️ This is a beta: **not all features were tested on Windows**. Benchmark mode, audio muxing, scene detection, custom GPU selection and the experimental Linux options are unverified on Windows. Report anything broken.
+⚠️ This is a beta: **not all features were tested on Windows**. Benchmark mode, audio muxing, drag-and-drop, scene detection, custom GPU selection and the experimental Linux options are unverified on Windows. Report anything broken.
 
 ⚠️ The Windows bridge is derived from the GPL-3.0 lsfg-vk Windows fork. The zip includes the GPL license and a `SOURCE` folder with our bridge source and the patched fork files; the rest of the fork source is at <https://github.com/56TR/lsfg-vk-windows>.
 

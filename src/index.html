@@ -31,8 +31,7 @@
   header { margin-bottom: 24px; }
   h1 {
     font-size: 26px; margin: 0 0 6px; letter-spacing: -.035em; font-weight: 700;
-    background: linear-gradient(90deg, #fff, #9bbbff);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
+    color: var(--text);
   }
   .sub { color: var(--muted); margin: 0; font-size: 13px; }
   .badge {
@@ -45,6 +44,7 @@
   .monitor .card { margin-bottom: 0; padding: 14px; }
   /* Size the log from the viewport so the sticky column never outgrows it. */
   .monitor .log { height: clamp(120px, calc(100vh - 340px), 420px); }
+  .resource-line { font-size: 11px; color: var(--muted); margin-top: 8px; padding: 0 4px; min-height: 14px; }
   .monitor.with-preview .log { height: clamp(80px, calc(100vh - 690px), 220px); }
   .monitor #previewImg { max-height: min(220px, 24vh); }
   @media (max-width: 980px) { .workspace { grid-template-columns: minmax(0,1fr) 340px; } }
@@ -55,11 +55,9 @@
     margin-bottom: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.18);
   }
   .card-title {
-    display: flex; align-items: center; gap: 10px; font-size: 12px;
-    text-transform: uppercase; letter-spacing: .1em; color: var(--muted);
-    font-weight: 700; margin: 0 0 16px;
+    display: flex; align-items: center; gap: 10px; font-size: 13px;
+    color: var(--muted); font-weight: 600; margin: 0 0 16px;
   }
-  .card-title::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
   label { display: block; font-size: 12px; color: var(--muted); margin: 0 0 6px; }
   input[type=text], select {
     width: 100%; background: var(--panel2); color: var(--text);
@@ -68,6 +66,10 @@
   }
   input[type=text]:focus, select:focus {
     border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow);
+  }
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  summary:focus-visible, .dropzone:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
   }
   select { background-color: var(--panel2); background-image: none; }
   select option { background: var(--panel2); color: var(--text); }
@@ -91,34 +93,35 @@
   button:hover { border-color: var(--accent); background: #202838; }
   button:active { transform: translateY(1px); }
   button.primary {
-    background: linear-gradient(180deg, #5b95ff, #3c78e6); border-color: #5b95ff;
-    color: #fff; font-weight: 700; min-width: 150px; box-shadow: 0 6px 20px var(--accent-glow);
+    background: var(--accent); border-color: #5b95ff;
+    color: #fff; font-weight: 700; min-width: 150px;
   }
-  button.primary:hover { background: linear-gradient(180deg, #6ba2ff, #4783ee); }
+  button.primary:hover { background: #6ba2ff; }
   button.primary:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
   button.danger:hover { border-color: var(--err); color: #ffb4ae; }
   .hint { color: var(--muted); font-size: 11px; margin-top: 6px; }
   .dropzone {
+    display: block; width: 100%;
     border: 2px dashed var(--border); border-radius: 12px; padding: 26px 18px;
     text-align: center; background: rgba(255,255,255,.012); cursor: pointer;
     transition: border-color .15s, background .15s; margin-bottom: 16px;
   }
   .dropzone:hover, .dropzone.over { border-color: var(--accent); background: rgba(76,141,255,.07); }
-  .drop-icon { font-size: 26px; line-height: 1; margin-bottom: 8px; color: var(--accent); }
-  .drop-main { font-size: 13px; }
+  .drop-icon { display: block; font-size: 26px; line-height: 1; margin-bottom: 8px; color: var(--accent); }
+  .drop-main { display: block; font-size: 13px; }
   .drop-main strong { color: var(--accent); font-weight: 600; }
   .drop-file { display: none; margin-top: 10px; font-size: 12px; color: var(--accent2); word-break: break-all; }
   .slider-row { display: flex; align-items: center; gap: 12px; }
-  .slider-row input[type=range] { flex: 1; accent-color: var(--accent); }
+  .slider-row input[type=range] { flex: 1; height: 24px; accent-color: var(--accent); }
   .slider-row output { min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
   input[type=checkbox] {
-    appearance: none; -webkit-appearance: none; width: 36px; height: 20px; border-radius: 10px;
+    appearance: none; -webkit-appearance: none; width: 40px; height: 24px; border-radius: 12px;
     background: var(--panel2); border: 1px solid var(--border); position: relative;
     cursor: pointer; flex: none; transition: background .2s, border-color .2s;
   }
   input[type=checkbox]::after {
-    content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%;
-    background: var(--muted); top: 2px; left: 2px; transition: transform .2s, background .2s;
+    content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%;
+    background: var(--muted); top: 3px; left: 3px; transition: transform .2s, background .2s;
   }
   input[type=checkbox]:checked { background: rgba(76,141,255,.3); border-color: var(--accent); }
   input[type=checkbox]:checked::after { transform: translateX(16px); background: var(--accent); }
@@ -126,8 +129,8 @@
   .toggles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 18px; }
   details.settings { padding: 0; overflow: hidden; }
   details.settings summary {
-    list-style: none; cursor: pointer; padding: 18px 22px; font-size: 12px;
-    text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 700;
+    list-style: none; cursor: pointer; padding: 18px 22px; font-size: 13px;
+    color: var(--muted); font-weight: 600;
     display: flex; align-items: center; gap: 10px; user-select: none;
   }
   details.settings summary::-webkit-details-marker { display: none; }
@@ -143,6 +146,7 @@
   details.experimental[open] summary { border-radius: 8px 8px 0 0; }
   .checks { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 14px; margin-bottom: 16px; }
   .checks-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
+  /* unslop-anything-ignore status-dot — status dots always sit beside a text label. */
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--err); flex: none; }
   .dot.ok { background: var(--accent2); }
   .dot.warn { background: var(--warn); }
@@ -158,6 +162,11 @@
   }
   .result { display: none; margin-top: 12px; color: var(--accent2); font-size: 13px; }
   .result a { color: var(--accent2); text-decoration: underline; }
+  .linklike {
+    background: none; border: 0; padding: 0; font: inherit;
+    color: var(--accent2); text-decoration: underline; cursor: pointer;
+  }
+  .field-error { color: var(--err); font-size: 12px; margin: 0 0 8px; }
   .saved { font-size: 11px; color: var(--accent2); opacity: 0; transition: opacity .3s; margin-left: 8px; }
   .saved.show { opacity: 1; }
   @media (max-width: 680px) {
@@ -185,20 +194,20 @@
 <div class="wrap">
   <header>
     <h1>lsfg-vfi</h1>
-    <p class="sub">Fast video frame interpolation using your lsfg-vk engine — decode, generate, encode. <span class="badge">GPU encode</span></p>
+    <p class="sub">Fast video frame interpolation using your lsfg-vk engine — decode, generate, encode. <span class="badge" id="encoderBadge"></span></p>
   </header>
 
   <div class="workspace">
   <div class="left">
   <div class="card">
     <div class="card-title">Video</div>
-    <div class="dropzone" id="dropzone">
-      <div class="drop-icon">⇪</div>
-      <div class="drop-main">Drop a video here or <strong>browse</strong></div>
-      <div class="drop-file" id="dropFile"></div>
-    </div>
+    <button type="button" class="dropzone" id="dropzone">
+      <span class="drop-icon" aria-hidden="true">⇪</span>
+      <span class="drop-main">Drop a video here or <strong>browse</strong></span>
+      <span class="drop-file" id="dropFile"></span>
+    </button>
     <div class="browse" style="margin-bottom:10px">
-      <input type="text" id="input" placeholder="/path/to/video.mp4" />
+      <input type="text" id="input" aria-label="Input video path" placeholder="/path/to/video.mp4" />
       <button id="pickInput">Browse</button>
     </div>
     <div class="hint">Tip: paste a path or drop a file. Width / height / FPS auto-detect.</div>
@@ -208,31 +217,31 @@
     </div>
     <div class="row" style="margin-top:16px">
       <div class="field">
-        <label>Output folder</label>
+        <label for="folder">Output folder</label>
         <div class="browse">
           <input type="text" id="folder" placeholder="/path/to/output" />
-          <button id="pickFolder">Choose</button>
+          <button id="pickFolder" aria-label="Choose output folder">Choose</button>
         </div>
         <div class="hint" id="outputHint">Output: &lt;folder&gt;/&lt;video name&gt;_lsfg.mp4</div>
       </div>
       <div class="field">
-        <label>Temp folder (large temp files, default: home)</label>
+        <label for="tmpDir">Temp folder (large temp files, default: home)</label>
         <div class="browse">
           <input type="text" id="tmpDir" placeholder="default (home directory)" />
-          <button id="pickTmp">Choose</button>
+          <button id="pickTmp" aria-label="Choose temporary folder">Choose</button>
         </div>
         <div class="hint">Used when shared memory is too small</div>
       </div>
     </div>
     <div class="field" style="margin-top:14px">
-      <label>Output filename</label>
+      <label for="outputName">Output filename</label>
       <input type="text" id="outputName" placeholder="auto — &lt;video&gt;_lsfg.mp4" />
       <div class="hint">Prefilled from the input video. Type a different name, or a full path to override the folder.</div>
     </div>
     <div class="row3">
-      <div class="field"><label>Width</label><input type="text" id="width" placeholder="auto" /></div>
-      <div class="field"><label>Height</label><input type="text" id="height" placeholder="auto" /></div>
-      <div class="field"><label>Source FPS</label><input type="text" id="fps" placeholder="auto" /></div>
+      <div class="field"><label for="width">Width</label><input type="text" id="width" placeholder="auto" /></div>
+      <div class="field"><label for="height">Height</label><input type="text" id="height" placeholder="auto" /></div>
+      <div class="field"><label for="fps">Source FPS</label><input type="text" id="fps" placeholder="auto" /></div>
     </div>
     <div class="hint" id="probeInfo"></div>
   </div>
@@ -244,16 +253,16 @@
       <div class="checks" id="checks"></div>
       <div class="row">
         <div class="field">
-          <label>lsfg-vk.dll</label>
+          <label for="dll">lsfg-vk.dll</label>
           <input type="text" id="dll" class="path-edit" placeholder="Auto-detected — paste to override" />
         </div>
         <div class="field">
-          <label>lsfg-vk source (build-time)</label>
+          <label for="lsfgsrc">lsfg-vk source (build-time)</label>
           <input type="text" id="lsfgsrc" class="path-edit" placeholder="Auto-detected" />
         </div>
       </div>
       <div class="field">
-        <label>bridge binary</label>
+        <label for="bridge">bridge binary</label>
         <input type="text" id="bridge" class="path-edit" placeholder="Auto-detected" />
       </div>
 
@@ -317,8 +326,11 @@
         <label class="toggle"><input type="checkbox" id="audio" checked /> Copy audio</label>
         <label class="toggle"><input type="checkbox" id="vaapi" /> GPU encode (VA-API)</label>
         <label class="toggle"><input type="checkbox" id="gpuUpscale" /> GPU upscale (VA-API)</label>
+        <label class="toggle" title="Shared input file; generated frames still stream to the encoder so all stages overlap"><input type="checkbox" id="shm" /> Shared memory (input)</label>
+        <label class="toggle" title="Full shared input+output files; decode, generate and encode run one after another"><input type="checkbox" id="sequential" /> Sequential stages</label>
         <label class="toggle"><input type="checkbox" id="preview" /> Live preview (CPU)</label>
         <label class="toggle"><input type="checkbox" id="rememberInput" /> Remember last video</label>
+        <label class="toggle" id="resourceToggle"><input type="checkbox" id="resourceStats" checked /> System resources</label>
         <div class="checks-row" id="previewFpsRow" style="display:none;grid-column:1/-1;margin:2px 0 8px">
           <label for="previewFps" style="margin:0">Preview fps</label>
           <select id="previewFps" style="width:110px">
@@ -338,8 +350,6 @@
         <div style="padding-top:16px">
           <div class="toggles">
             <label class="toggle"><input type="checkbox" id="fp16" /> FP16 (unstable on iGPU)</label>
-            <label class="toggle"><input type="checkbox" id="shm" /> Shared memory</label>
-            <label class="toggle"><input type="checkbox" id="sequential" /> Sequential stages</label>
             <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale</label>
             <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection</label>
             <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers</label>
@@ -347,7 +357,7 @@
             <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
           </div>
           <div class="field" id="gpuField" style="display:none;margin-top:14px">
-            <label>Vulkan GPU (name or PCI id)</label>
+            <label for="gpu">Vulkan GPU (name or PCI id)</label>
             <input type="text" id="gpu" placeholder='e.g. "Intel(R) UHD Graphics 620"' />
           </div>
 
@@ -358,7 +368,7 @@
 
   <div class="card">
     <div class="card-title">Output</div>
-    <div class="result" id="result">Done — <a href="#" id="resultLink">open output</a></div>
+    <div class="result" id="result">Done — <button type="button" class="linklike" id="resultLink">open output</button></div>
   </div>
   </div>
 
@@ -370,13 +380,14 @@
     <div class="card">
       <div class="card-title">Log</div>
       <div class="log" id="log"></div>
+      <div class="resource-line" id="resourceLine"></div>
     </div>
     <div class="card">
+      <div class="field-error" id="formError" role="alert" hidden></div>
       <div class="actions">
         <button class="primary" id="run">Generate</button>
         <button id="stop" disabled>Stop</button>
-        <button id="clear">Clear log</button>
-        <span class="status" id="status"></span>
+        <span class="status" id="status" role="status" aria-live="polite" aria-atomic="true"></span>
       </div>
       <div class="progress" id="progress"><div id="bar"></div></div>
     </div>
@@ -394,6 +405,12 @@ if (isWindows) {
   document.querySelector("details.experimental")?.remove();
   for (const id of ["vaapi", "gpuUpscale"]) $(id)?.closest("label")?.remove();
   if ($("dll")) $("dll").placeholder = "Auto-detected — Lossless.dll or lsfg-vk.dll";
+  // System-resource readout is Linux-only.
+  $("resourceToggle")?.remove();
+  if ($("resourceLine")) $("resourceLine").style.display = "none";
+} else {
+  // Linux: low-power VA-API encode is always on (measurably faster on UHD 620).
+  $("lowMem")?.closest("label")?.remove();
 }
 const inTauri = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
 let invoke = null;
@@ -440,7 +457,7 @@ const TEXT_IDS = ["folder","tmpDir","width","height","fps","gpu","outputName"];
 // it can point into an ephemeral AppImage mount and must not be saved.
 if (isWindows) TEXT_IDS.push("dll");
 const SELECT_IDS = ["multiplier","interpHeight","previewFps","upscaleTo"];
-const CHECK_IDS = ["interpolate","upscale","performance","fp16","audio","vaapi","shm","sequential","gpuDecode","sceneDetect","bigPipes","lowMem","gpuUpscale","preview","gpuOverride","rememberInput"];
+const CHECK_IDS = ["interpolate","upscale","performance","fp16","audio","vaapi","shm","sequential","gpuDecode","sceneDetect","bigPipes","lowMem","gpuUpscale","preview","gpuOverride","rememberInput","resourceStats"];
 const SAVE_IDS = [...TEXT_IDS, ...SELECT_IDS, ...CHECK_IDS, "flow", "input"];
 const REMEMBER_INPUT_KEY = "lsfg-vfi-remember-input";
 
@@ -497,24 +514,74 @@ for (const id of SAVE_IDS) {
   if (el.type === "range") el.addEventListener("input", saveSettings);
 }
 $("outputName").addEventListener("input", () => { outputNameEdited = true; updateOutputHint(); });
+$("dll")?.addEventListener("change", () => refreshChecks(true));
+$("dll")?.addEventListener("input", () => refreshChecks(true));
+$("bridge")?.addEventListener("change", () => refreshChecks(true));
 $("upscale").addEventListener("change", updatePreviewFpsUI);
 $("preview").addEventListener("change", updatePreviewFpsUI);
 $("previewFps").addEventListener("change", updatePreviewFpsUI);
 updatePreviewFpsUI();
 refreshOutputName();
+function fmtGb(kb) { return (kb / 1024 / 1024).toFixed(1); }
+
+async function pollResources() {
+  const box = $("resourceLine");
+  if (!box) return;
+  if (isWindows || !invoke || !chk("resourceStats")) { box.style.display = "none"; return; }
+  try {
+    const r = await invoke("resources");
+    const gpu = r.gpuPercent == null ? "—" : `${Number(r.gpuPercent).toFixed(0)}%`;
+    box.style.display = "block";
+    box.textContent =
+      `CPU ${Number(r.cpuPercent).toFixed(0)}% · ` +
+      `RAM ${fmtGb(r.memUsedKb)}/${fmtGb(r.memTotalKb)} GB (${Number(r.memPercent).toFixed(0)}%) · ` +
+      `GPU ${gpu}`;
+  } catch { box.textContent = ""; }
+}
+
+$("resourceStats")?.addEventListener("change", pollResources);
+pollResources();
+setInterval(pollResources, 1000);
 window.addEventListener("pagehide", saveSettings);
 window.addEventListener("beforeunload", saveSettings);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") saveSettings();
 });
 
+// unslop-anything-ignore status-dot — dots sit beside text status labels.
 function check(label, ok, warn) {
   const cls = ok ? "ok" : (warn ? "warn" : "");
   return `<div class="checks-row"><span class="dot ${cls}"></span><span>${label}</span></div>`;
 }
 
+async function refreshChecks(hadSaved) {
+  if (!invoke) return;
+  const dllPath = $("dll").value.trim() || detected?.dll || "";
+  const bridgePath = $("bridge").value.trim() || detected?.bridge || "";
+  let dllOk = false, bridgeOk = false;
+  try { dllOk = dllPath ? await invoke("path_exists", { path: dllPath }) : false; } catch { dllOk = false; }
+  try { bridgeOk = bridgePath ? await invoke("path_exists", { path: bridgePath }) : false; } catch { bridgeOk = false; }
+  const vaapi = !isWindows && !!detected?.vaapi;
+  const vulkan14 = !!detected?.vulkan14;
+  const vulkanRow = check(
+    `Vulkan ${vulkan14 ? "1.4 host-image-copy" : "1.3 (staging copy)"}`,
+    vulkan14, true);
+  const vaapiRow = isWindows ? "" :
+    check(`VA-API ${vaapi ? "available" : "unavailable (CPU encode)"}`, vaapi, true);
+  $("checks").innerHTML =
+    check(`DLL ${dllOk ? "found" : "missing"}`, dllOk) +
+    check(`bridge ${bridgeOk ? "built" : "not built"}`, bridgeOk, true) +
+    check(`ffmpeg ${detected?.ffmpeg ? "found" : "missing"}`, !!detected?.ffmpeg) +
+    check(`ffprobe ${detected?.ffprobe ? "found" : "missing"}`, !!detected?.ffprobe) +
+    vulkanRow + vaapiRow +
+    check(`settings ${hadSaved ? "restored" : "defaults"}`, !!hadSaved, true);
+}
+
 async function loadDetect() {
   detected = await api("/api/detect");
+  $("encoderBadge").hidden = false;
+  $("encoderBadge").textContent = !isWindows && detected?.vaapi
+    ? "VA-API encode" : "CPU encode (x264)";
   const hadSaved = applySettings();
   // On Windows the DLL path is user-supplied and persisted; only fill it from
   // detection when empty. Other engine paths always come from detection.
@@ -523,13 +590,7 @@ async function loadDetect() {
   $("bridge").value = detected.bridge || "";
   if ($("vaapi")) $("vaapi").checked = detected.vaapi === true;
   if ($("lowMem")) $("lowMem").checked = detected.lowMem === true;
-  $("checks").innerHTML =
-    check(`DLL ${detected.dll ? "found" : "missing"}`, !!detected.dll) +
-    check(`bridge ${detected.bridge ? "built" : "not built"}`, !!detected.bridge, true) +
-    check(`ffmpeg ${detected.ffmpeg ? "found" : "missing"}`, !!detected.ffmpeg) +
-    check(`ffprobe ${detected.ffprobe ? "found" : "missing"}`, !!detected.ffprobe) +
-    check(`VA-API ${detected.vaapi ? "available" : "unavailable (CPU encode)"}`, !!detected.vaapi, true) +
-    check(`settings ${hadSaved ? "restored" : "defaults"}`, hadSaved, true);
+  await refreshChecks(hadSaved);
   updateOutputHint();
 }
 
@@ -564,6 +625,18 @@ function log(line) {
   const el = $("log");
   el.textContent += line + "\n";
   el.scrollTop = el.scrollHeight;
+}
+
+function showError(message) {
+  const el = $("formError");
+  el.textContent = message;
+  el.hidden = false;
+  return false;
+}
+
+function clearError() {
+  $("formError").hidden = true;
+  $("formError").textContent = "";
 }
 
 function defaultOutputName() {
@@ -653,11 +726,12 @@ $("pickTmp").addEventListener("click", async () => {
   const p = await api("/api/pick-folder", {});
   if (p.path) { $("tmpDir").value = p.path; saveSettings(); }
 });
-$("clear").addEventListener("click", () => ($("log").textContent = ""));
+// Clear-log button removed.
 
 $("bench").addEventListener("click", async () => {
+  clearError();
   const input = $("input").value.trim();
-  if (!input) { alert("Set an input video first"); return; }
+  if (!input) { showError("Set an input video first."); return; }
 
   let width = Number($("width").value) || 0;
   let height = Number($("height").value) || 0;
@@ -668,7 +742,7 @@ $("bench").addEventListener("click", async () => {
       width = info.width; height = info.height; fps = info.fps;
       $("width").value = width; $("height").value = height; $("fps").value = fps.toFixed(3);
     } catch (e) {
-      alert("Could not read video info: " + (e?.message || String(e)));
+      showError("Could not read video info: " + (e?.message || String(e)));
       return;
     }
   }
@@ -723,9 +797,10 @@ $("bench").addEventListener("click", async () => {
 });
 
 $("run").addEventListener("click", async () => {
+  clearError();
   const input = $("input").value.trim();
   const output = computedOutput();
-  if (!input || !output) { alert("Set an input video and an output folder"); return; }
+  if (!input || !output) { showError("Set an input video and an output folder."); return; }
 
   let width = Number($("width").value) || 0;
   let height = Number($("height").value) || 0;
@@ -736,7 +811,7 @@ $("run").addEventListener("click", async () => {
       width = info.width; height = info.height; fps = info.fps;
       $("width").value = width; $("height").value = height; $("fps").value = fps.toFixed(3);
     } catch (e) {
-      alert("Could not read video info: " + (e?.message || String(e)));
+      showError("Could not read video info: " + (e?.message || String(e)));
       return;
     }
   }
@@ -772,7 +847,7 @@ $("run").addEventListener("click", async () => {
       gpuDecode: chk("gpuDecode"),
       sceneDetect: chk("sceneDetect"),
       bigPipes: chk("bigPipes"),
-      lowMem: chk("lowMem"),
+      lowMem: isWindows ? chk("lowMem") : true,
       preview: chk("preview"),
       previewFps: Number($("previewFps")?.value) || 15,
       interpolate: chk("interpolate"),
@@ -803,6 +878,8 @@ $("run").addEventListener("click", async () => {
     const jobId = typeof result === "string" ? result : result.id;
     currentJob = jobId;
     let lastFrames = 0;
+    const totalInputs = probedInfo && probedInfo.duration > 0
+      ? Math.max(1, Math.round(probedInfo.fps * probedInfo.duration)) : 0;
     const poll = async () => {
       let s;
       try {
@@ -816,12 +893,18 @@ $("run").addEventListener("click", async () => {
       }
       for (const line of s.lines.slice(lastFrames)) log(line);
       lastFrames = s.lines.length;
-      if (s.lines.length) $("status").textContent = s.lines[s.lines.length - 1].slice(0, 60);
+      if (s.lines.length) {
+        const full = s.lines[s.lines.length - 1];
+        $("status").textContent = full.slice(0, 60);
+        $("status").title = full;
+      }
       if (s.running) {
         const all = s.lines.join("\n");
         const m = all.match(/\[bridge\] (\d+) input frames/)
                || all.match(/\[upscale\] (\d+) frames/);
-        if (m) $("bar").style.width = Math.min(95, 5 + Number(m[1]) / 3) + "%";
+        if (m && totalInputs) {
+          $("bar").style.width = Math.min(95, 5 + 95 * Number(m[1]) / totalInputs) + "%";
+        }
         setTimeout(poll, 300);
         return;
       }
@@ -830,9 +913,11 @@ $("run").addEventListener("click", async () => {
       $("stop").disabled = true;
       if (s.error) {
         $("status").textContent = "Failed";
+        $("status").title = s.error;
         log("ERROR: " + s.error);
       } else {
         $("status").textContent = "Done";
+        $("status").title = "Done";
         $("result").style.display = "block";
         $("resultLink").textContent = output;
         $("outputHint").textContent = "Output: " + output;
@@ -862,7 +947,10 @@ $("stop").addEventListener("click", async () => {
   $("run").disabled = false;
 });
 
-loadDetect().catch((e) => log("Detection failed: " + (e?.message || JSON.stringify(e) || String(e))));
+loadDetect().catch((e) => {
+  $("encoderBadge").hidden = true;
+  log("Detection failed: " + (e?.message || JSON.stringify(e) || String(e)));
+});
 log(inTauri ? "native mode" : "browser mode");
 </script>
 </body>

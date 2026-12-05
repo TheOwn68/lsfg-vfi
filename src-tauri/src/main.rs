@@ -72,6 +72,22 @@ struct Detected {
     gpu: String,
     vaapi: bool,
     low_mem: bool,
+    /// Windows only: Vulkan 1.4 host-image-copy available on the selected GPU.
+    vulkan14: bool,
+}
+
+#[cfg(windows)]
+fn vulkan_host_copy(bridge: &Option<String>) -> bool {
+    let Some(bridge) = bridge else { return false; };
+    let Ok(output) = command(bridge).arg("--vulkan-check").output() else { return false; };
+    String::from_utf8_lossy(&output.stdout).contains("host-copy=1")
+}
+
+#[cfg(not(windows))]
+fn vulkan_host_copy(_bridge: &Option<String>) -> bool {
+    let Ok(output) = command("vulkaninfo").output() else { return false; };
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().any(|line| line.contains("hostImageCopy") && line.contains("true"))
 }
 
 #[derive(Deserialize)]
@@ -167,7 +183,20 @@ fn debug_log(line: &str) {
 }
 
 fn home() -> PathBuf {
-    PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/".into()))
+    #[cfg(windows)]
+    {
+        // Windows GUI processes have no HOME by default; USERPROFILE is the
+        // real home. Falling back to "/" produced /lsfg-vfi-*.raw (access denied).
+        PathBuf::from(
+            env::var("USERPROFILE")
+                .or_else(|_| env::var("HOME"))
+                .unwrap_or_else(|_| "C:\\".into()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/".into()))
+    }
 }
 
 fn exists(path: &str) -> bool {
@@ -176,10 +205,17 @@ fn exists(path: &str) -> bool {
 
 fn which(name: &str) -> Option<String> {
     let path = env::var("PATH").unwrap_or_default();
-    for dir in path.split(':') {
-        let candidate = Path::new(dir).join(name);
-        if candidate.exists() {
-            return Some(candidate.to_string_lossy().into_owned());
+    // Windows uses ';' and .exe, Unix uses ':'.
+    for dir in path.split(|c| c == ':' || c == ';') {
+        let dir = dir.trim().trim_matches('"');
+        if dir.is_empty() { continue; }
+        let mut candidates = vec![Path::new(dir).join(name)];
+        #[cfg(windows)]
+        { candidates.push(Path::new(dir).join(format!("{}.exe", name))); }
+        for candidate in candidates {
+            if candidate.exists() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
         }
     }
     None
@@ -256,9 +292,37 @@ fn shm_free() -> u64 {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn shm_free() -> u64 {
-    0 // no /dev/shm on Windows — shared-memory paths are disabled
+    // Windows has no /dev/shm, but raw-file shared transport lives in the
+    // user's temp/home directory. Report that volume's free space so the
+    // full_shm / input_shm size checks work there too.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            free_available: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
+    }
+    use std::os::windows::ffi::OsStrExt;
+    let dir = if !std::env::var("TMP").unwrap_or_default().is_empty() {
+        PathBuf::from(std::env::var("TMP").unwrap_or_default())
+    } else {
+        home()
+    };
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut free = 0;
+    let mut total = 0;
+    let mut total_free = 0;
+    unsafe {
+        if GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) != 0 {
+            free
+        } else {
+            0
+        }
+    }
 }
 
 fn vaapi_works(ffmpeg: &Option<String>) -> bool {
@@ -386,6 +450,7 @@ fn detect(app: tauri::AppHandle) -> Detected {
         ffprobe: which("ffprobe"),
         gpu: env::var("LSFG_GPU").unwrap_or_default(),
         vaapi: vaapi_works(&which("ffmpeg")),
+        vulkan14: vulkan_host_copy(&bridge),
         low_mem: fs::read_to_string("/proc/meminfo").ok().and_then(|text| {
             text.lines().find(|l| l.starts_with("MemAvailable:"))
                 .and_then(|l| l.split_whitespace().nth(1))
@@ -401,7 +466,10 @@ fn detect(app: tauri::AppHandle) -> Detected {
 
 #[tauri::command]
 fn probe(path: String, ffprobe: Option<String>) -> Result<VideoInfo, String> {
-    let output = command(ffprobe.unwrap_or_else(|| "ffprobe".into()))
+    let ffprobe = ffprobe.filter(|s| !s.is_empty())
+        .or_else(|| which("ffprobe"))
+        .unwrap_or_else(|| "ffprobe".into());
+    let output = command(ffprobe)
         .args([
             "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=width,height,r_frame_rate:format=duration",
@@ -481,14 +549,29 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
     };
 
     clean_stale_shm(&opts.tmp_dir);
-    let frame_count = (opts.duration * opts.fps).round().max(1.0) as u64;
+    // The UI sends 0 duration when auto-probe hasn't run yet; with shm that
+    // makes frame_count 1 and truncates the output to a single frame. Probe
+    // the source ourselves whenever duration/fps look unusable.
+    let (frame_fps, frame_duration) = if opts.duration > 0.0 && opts.fps > 0.0 {
+        (opts.fps, opts.duration)
+    } else {
+        match probe(opts.input.clone(), None) {
+            Ok(info) => (
+                if opts.fps > 0.0 { opts.fps } else { info.fps },
+                if opts.duration > 0.0 { opts.duration } else { info.duration },
+            ),
+            Err(_) => (opts.fps, opts.duration),
+        }
+    };
+    let frame_count = (frame_duration * frame_fps).round().max(1.0) as u64;
     let input_bytes = frame_count * interp_w as u64 * interp_h as u64 * 4;
     let output_bytes = input_bytes * opts.multiplier as u64;
     let free = shm_free();
-    let eight_gib = 8u64 * 1024 * 1024 * 1024;
-    // Pre-allocation catches real quota failures, so a small margin is enough.
-    let full_shm = opts.interpolate && (opts.sequential || (opts.shm && output_bytes < eight_gib
-        && free > (input_bytes + output_bytes).saturating_mul(11) / 10));
+    // Shared input only is the fast mode: decode writes a raw file, the
+    // bridge streams generated frames straight to the encoder, so all three
+    // stages overlap. Full shared files (input+output) force sequential
+    // stages and only help when CPU/GPU contention is worse than overlap.
+    let full_shm = opts.interpolate && opts.sequential;
     let input_shm = opts.interpolate && opts.shm && !full_shm
         && free > input_bytes.saturating_mul(2);
     let (mut shm_in, mut shm_out) = (String::new(), String::new());
@@ -496,17 +579,23 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         let tag = format!("{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis());
-        // Use /dev/shm when it fits, otherwise ordinary temp files.
+        // Linux: /dev/shm when it fits, otherwise a real-disk temp folder.
+        // Windows: no /dev/shm — use the user's temp folder or home directly.
+        #[cfg(not(windows))]
         let dir = if free > (input_bytes + output_bytes).saturating_mul(11) / 10 {
             PathBuf::from("/dev/shm")
         } else {
-            // /tmp is often tmpfs with the same memory limit. Use the user's
-            // configured temp folder (default: home directory, a real disk).
             if !opts.tmp_dir.is_empty() {
                 PathBuf::from(&opts.tmp_dir)
             } else {
                 home()
             }
+        };
+        #[cfg(windows)]
+        let dir = if !opts.tmp_dir.is_empty() {
+            PathBuf::from(&opts.tmp_dir)
+        } else {
+            home()
         };
         let candidate_in = dir.join(format!("lsfg-vfi-in-{}.raw", tag));
         let candidate_in = candidate_in.to_string_lossy().into_owned();
@@ -516,35 +605,36 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         } else {
             String::new()
         };
-        // Pre-allocate so tmpfs quota failures happen here, not midway
-        // through decoding with a confusing "Disk quota exceeded".
-        let mut allocated = true;
-        if let Ok(file) = fs::OpenOptions::new().create(true).write(true).open(&candidate_in) {
-            if file.set_len(input_bytes).is_err() {
-                allocated = false;
+        // On Linux, pre-allocate so tmpfs quota failures happen here, not
+        // midway through decoding. On Windows the raw files live on a real
+        // disk: ffmpeg truncates/grows the input and our bridge grows the
+        // output, so preallocation is unnecessary and set_len can fail on
+        // network/removable volumes. Just verify the paths can be created.
+        #[cfg(not(windows))]
+        let reserve = |path: &str, bytes: u64| -> Result<(), String> {
+            match fs::OpenOptions::new().create(true).write(true).open(path) {
+                Ok(file) => file.set_len(bytes).map_err(|e| format!("{}: {}", path, e)),
+                Err(e) => Err(format!("{}: {}", path, e)),
             }
-        } else {
-            allocated = false;
-        }
-        if allocated && !candidate_out.is_empty() {
-            if let Ok(file) = fs::OpenOptions::new().create(true).write(true).open(&candidate_out) {
-                if file.set_len(output_bytes).is_err() {
-                    allocated = false;
-                }
-            } else {
-                allocated = false;
-            }
-        }
-        if allocated {
+        };
+        #[cfg(windows)]
+        let reserve = |path: &str, _bytes: u64| -> Result<(), String> {
+            fs::OpenOptions::new().create(true).write(true).truncate(true).open(path)
+                .map(|_| ()).map_err(|e| format!("{}: {}", path, e))
+        };
+        let alloc_result = reserve(&candidate_in, input_bytes)
+            .and_then(|_| if candidate_out.is_empty() { Ok(()) } else { reserve(&candidate_out, output_bytes) });
+        if alloc_result.is_ok() {
             shm_in = candidate_in;
             shm_out = candidate_out;
             Job::push(&job, format!("[bridge] shared memory: {} ({} MB in, {} MB free)",
                 if full_shm { "input+output" } else { "input" },
                 input_bytes / 1048576, free / 1048576));
         } else {
+            let detail = alloc_result.unwrap_err();
             let _ = fs::remove_file(&candidate_in);
             let _ = fs::remove_file(&candidate_out);
-            Job::push(&job, "[bridge] shared memory allocation failed — using pipes".into());
+            Job::push(&job, format!("[bridge] shared memory allocation failed ({}) — using pipes", detail));
         }
     }
 
@@ -1346,11 +1436,133 @@ fn open(path: String) {
     let _ = command("explorer").arg(path).spawn();
 }
 
+// GPU busy % via intel_gpu_top JSON, when the kernel doesn't expose sysfs
+// gpu_busy_percent. Requires cap_perfmon on intel_gpu_top.
+#[cfg(unix)]
+fn intel_gpu_top_busy() -> Option<f64> {
+    let output = command("intel_gpu_top")
+        .args(["-s", "100", "-n", "2", "-J", "-o", "-"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output().ok()?;
+    if !output.status.success() { return None; }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let sample = value.as_array()?.last()?.clone();
+    let engines = sample.get("engines")?.as_object()?;
+    let mut max_busy = 0.0f64;
+    let mut saw = false;
+    for engine in engines.values() {
+        if let Some(busy) = engine.get("busy").and_then(|b| b.as_f64()) {
+            saw = true;
+            if busy > max_busy { max_busy = busy; }
+        }
+    }
+    if saw { Some(max_busy) } else { None }
+}
+
+// Current system resource usage, for the log-footer readout.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceStats {
+    cpu_percent: f64,
+    mem_used_kb: u64,
+    mem_total_kb: u64,
+    mem_percent: f64,
+    gpu_percent: Option<f64>,
+}
+
+#[cfg(unix)]
+fn cpu_times() -> (u64, u64) {
+    let Ok(stat) = fs::read_to_string("/proc/stat") else { return (0, 0); };
+    let Some(line) = stat.lines().next() else { return (0, 0); };
+    let fields: Vec<u64> = line.split_whitespace()
+        .skip(1).filter_map(|s| s.parse::<u64>().ok()).collect();
+    let total: u64 = fields.iter().sum();
+    let idle = fields.get(3).copied().unwrap_or(0) + fields.get(4).copied().unwrap_or(0);
+    (total, idle)
+}
+
+#[tauri::command]
+fn resources() -> ResourceStats {
+    let mut out = ResourceStats {
+        cpu_percent: 0.0, mem_used_kb: 0, mem_total_kb: 0,
+        mem_percent: 0.0, gpu_percent: None,
+    };
+
+    #[cfg(unix)]
+    {
+        let (t1, i1) = cpu_times();
+        thread::sleep(std::time::Duration::from_millis(120));
+        let (t2, i2) = cpu_times();
+        let total = t2.saturating_sub(t1);
+        let idle = i2.saturating_sub(i1);
+        if total > 0 {
+            out.cpu_percent = (total.saturating_sub(idle)) as f64 / total as f64 * 100.0;
+        }
+
+        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
+            let mut total_kb = 0u64;
+            let mut avail_kb = 0u64;
+            for line in meminfo.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    total_kb = rest.split_whitespace().next()
+                        .and_then(|s| s.parse().ok()).unwrap_or(0);
+                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                    avail_kb = rest.split_whitespace().next()
+                        .and_then(|s| s.parse().ok()).unwrap_or(0);
+                }
+            }
+            out.mem_total_kb = total_kb;
+            out.mem_used_kb = total_kb.saturating_sub(avail_kb);
+            if total_kb > 0 {
+                out.mem_percent = out.mem_used_kb as f64 / total_kb as f64 * 100.0;
+            }
+        }
+
+        // Intel i915 exposes GPU busy % in sysfs.
+        if let Ok(cards) = fs::read_dir("/sys/class/drm") {
+            for entry in cards.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("card") || name.contains("renderD") { continue; }
+                let path = entry.path().join("device/gpu_busy_percent");
+                if let Ok(text) = fs::read_to_string(&path) {
+                    if let Ok(v) = text.trim().parse::<f64>() {
+                        out.gpu_percent = Some(v);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if out.gpu_percent.is_none() {
+            out.gpu_percent = intel_gpu_top_busy();
+        }
+    }
+
+    out
+}
+
+#[cfg(all(test, unix))]
+mod resource_tests {
+    #[test]
+    fn resources_reports_real_memory() {
+        let r = super::resources();
+        assert!(r.mem_total_kb > 0, "mem_total_kb");
+        assert!(r.mem_used_kb <= r.mem_total_kb, "used <= total");
+        assert!(r.mem_percent >= 0.0 && r.mem_percent <= 100.0, "mem_percent");
+    }
+}
+
+#[tauri::command]
+fn path_exists(path: String) -> bool { exists(&path) }
+
 fn main() {
     debug_log("app starting");
     tauri::Builder::default()
         .manage(Arc::new(AppState::default()))
-        .invoke_handler(tauri::generate_handler![detect, probe, run, benchmark, preview, status, stop, pick, pick_folder, open])
+        .invoke_handler(tauri::generate_handler![detect, probe, run, benchmark, preview, status, stop, pick, pick_folder, open, resources, path_exists])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

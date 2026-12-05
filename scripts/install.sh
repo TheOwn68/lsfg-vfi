@@ -20,6 +20,9 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/lsfg-vfi"
+# Pin the source to a released tag. Cloning the default branch can fetch code
+# newer or older than the installer that is actually running.
+LSFG_VFI_VERSION="${LSFG_VFI_VERSION:-v1.3.1}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUN="$HOME/.bun/bin/bun"
 CHECK_ONLY=0
@@ -45,13 +48,15 @@ if [ -z "$ROOT" ]; then
   else
     mkdir -p "$CACHE"
     if [ -f "$REPO_DIR/Makefile" ]; then
-      echo "Updating cached lsfg-vfi source"
-      git -C "$REPO_DIR" pull --ff-only 2>/dev/null || true
+      echo "Updating cached lsfg-vfi source to $LSFG_VFI_VERSION"
+      git -C "$REPO_DIR" fetch --depth 1 origin "$LSFG_VFI_VERSION" &&
+        git -C "$REPO_DIR" checkout --detach "$LSFG_VFI_VERSION"
     else
       # Missing or stale/partial clone — fetch a fresh one so `make` works.
-      echo "Fetching lsfg-vfi source into $REPO_DIR"
+      echo "Fetching lsfg-vfi $LSFG_VFI_VERSION into $REPO_DIR"
       rm -rf "$REPO_DIR"
-      git clone --depth 1 https://github.com/TheOwn68/lsfg-vfi.git "$REPO_DIR"
+      git clone --depth 1 --branch "$LSFG_VFI_VERSION" \
+        https://github.com/TheOwn68/lsfg-vfi.git "$REPO_DIR"
     fi
   fi
   ROOT="$REPO_DIR"
