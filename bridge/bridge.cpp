@@ -24,6 +24,8 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -55,6 +57,15 @@
 #include "lsfg-vk-helper/vkhelper.hpp"
 
 namespace {
+
+// lsfg-vk 2.0 removed Context::readback(); keep the older call when available
+// and fall back to our own image readback otherwise.
+template <typename T, typename = void>
+struct has_readback : std::false_type {};
+template <typename T>
+struct has_readback<T, std::void_t<decltype(
+    std::declval<T&>().readback(std::declval<std::vector<uint8_t>&>()))>>
+    : std::true_type {};
 
 struct Options {
     std::string dll;
@@ -221,7 +232,9 @@ std::pair<vk::UniqueImage, vk::UniqueDeviceMemory> importImage(
     uint32_t height,
     vk::Format format,
     uint32_t layers,
-    lsfgvk::ShareHandle fd
+    // lsfg-vk 2.0 removed the ShareHandle alias; FileDescriptors now stores
+    // raw int FDs. decltype keeps this compatible with both APIs.
+    decltype(lsfgvk::FileDescriptors::sourceFd) fd
 ) {
     auto image{vkhelper::createImage(
         dld, device, {width, height}, format, layers,
@@ -498,6 +511,26 @@ void readbackFrame13(
     c.queue.submit(submit, nullptr, dld);
     c.queue.waitIdle(dld);
     std::memcpy(pixels.data(), c.mapped, pixels.size());
+}
+
+// Templated so the discarded branch is genuinely not instantiated: lsfg-vk 2.0
+// has no Context::readback, and a plain if constexpr outside a template would
+// still type-check that call.
+template <typename ContextT>
+void readbackGenerated(ContextT& ctx,
+        const std::optional<CopyCtx>& copy,
+        const vk::Device& device,
+        const vk::detail::DispatchLoaderDynamic& dld,
+        const vk::Image& destination,
+        uint32_t width, uint32_t height,
+        std::vector<uint8_t>& output) {
+    if constexpr (has_readback<ContextT>::value) {
+        if (copy) ctx.readback(output);
+        else readbackFrame(device, dld, destination, width, height, output);
+    } else {
+        if (copy) readbackFrame13(*copy, device, dld, destination, width, height, output);
+        else readbackFrame(device, dld, destination, width, height, output);
+    }
 }
 
 void writeAll(int fd, const std::vector<uint8_t>& data) {
@@ -817,12 +850,8 @@ int main(int argc, char** argv) {
 
                 if (frameIndex > 0) {
                     measure([&] {
-                        if (copy) {
-                            ctx.readback(output);
-                        } else {
-                            readbackFrame(*device, dld, *destination,
+                        readbackGenerated(ctx, copy, *device, dld, *destination,
                                           opts.width, opts.height, output);
-                        }
                     }, readbackMs);
                     measure([&] { emit(output); }, writeMs);
                 } else {

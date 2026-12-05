@@ -6,6 +6,8 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 
 **Verified on:** Intel UHD 620 (Gen 9) running Linux with Mesa iHD + Vulkan 1.3 + VA-API — 10-minute 480p clip at 2× completed in 2.6 minutes at a sustained ~123 fps. Other Intel Gen 9+ iGPUs should work; older GPUs without Vulkan 1.3 timeline semaphores and `hostImageCopy` will not. AMD with a software Vulkan layer, and pre-Gen-9 Intel GPUs (Bay Trail HD 400, HD 4000) are not supported.
 
+**lsfg-vk 1.x and 2.0 are both supported.** The bridge adapts to the 2.0 API (raw file-descriptor fields and no `Context::readback`), so the AUR 2.0 build works without pinning an older source tree.
+
 **Completely local.** The app runs entirely on your machine — no account, no telemetry, no uploads. Your videos, generated frames and settings never leave your computer; the app makes no outbound network requests. The optional one-command installer does fetch source and packages from GitHub and your distro's repositories.
 
 **Nothing from lsfg-vk is bundled.** You supply:
