@@ -49,8 +49,10 @@ if [ -z "$ROOT" ]; then
     mkdir -p "$CACHE"
     if [ -f "$REPO_DIR/Makefile" ]; then
       echo "Updating cached lsfg-vfi source to $LSFG_VFI_VERSION"
+      # A tag fetched by name lands in FETCH_HEAD without creating a local
+      # ref; checking out the version string would be parsed as a path.
       git -C "$REPO_DIR" fetch --depth 1 origin "$LSFG_VFI_VERSION" &&
-        git -C "$REPO_DIR" checkout --detach "$LSFG_VFI_VERSION"
+        git -C "$REPO_DIR" checkout --detach FETCH_HEAD
     else
       # Missing or stale/partial clone — fetch a fresh one so `make` works.
       echo "Fetching lsfg-vfi $LSFG_VFI_VERSION into $REPO_DIR"
