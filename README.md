@@ -4,7 +4,9 @@ Fast video frame interpolation using your own [lsfg-vk](https://git.lsfg-vk.dev/
 
 A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript (Bun); a small C++ bridge talks to lsfg-vk's pipeline API: the only part that must be C++, since that API has no C ABI.
 
-**Verified on:** Intel UHD 620 (Gen 9) running Linux with Mesa iHD + Vulkan 1.3 + VA-API — 10-minute 480p clip at 2× completed in 2.6 minutes at a sustained ~123 fps. Other Intel Gen 9+ iGPUs should work; older GPUs without Vulkan 1.3 timeline semaphores and `hostImageCopy` will not. AMD with a software Vulkan layer, and pre-Gen-9 Intel GPUs (Bay Trail HD 400, HD 4000) are not supported.
+**Verified on:** Intel UHD 620 (Gen 9) running Linux with Mesa iHD + Vulkan 1.3 + VA-API — 10-minute 480p clip at 2× completed in 2.6 minutes at a sustained ~123 fps. Other Intel Gen 9+ iGPUs should work. AMD with a software Vulkan layer, and pre-Gen-9 Intel GPUs (Bay Trail HD 400, HD 4000) are not supported.
+
+**Vulkan:** minimum **1.2** (timeline semaphores + external memory/semaphore sharing) — **not tested**. Vulkan **1.3** works via the staging-buffer copy fallback; **1.4 is recommended** for direct `hostImageCopy`. `VK_KHR_external_semaphore_fd` is required to import lsfg's sync semaphore; some experimental 1.1 drivers do not expose it.
 
 **lsfg-vk 1.x and 2.0 are both supported.** The bridge adapts to the 2.0 API (raw file-descriptor fields and no `Context::readback`), so the AUR 2.0 build works without pinning an older source tree.
 
@@ -22,7 +24,7 @@ A Windows build is available as a **beta** release asset: `lsfg-vfi-1.3.0-beta.3
 
 Unzip it anywhere, keep `lsfg-vfi.exe`, `bridge.exe` and `WebView2Loader.dll` together, and run `lsfg-vfi.exe`. You need:
 
-- Windows 10 or 11 with a Vulkan 1.3-capable GPU (tested on Intel UHD 620)
+- Windows 10 or 11 with a Vulkan 1.2+ GPU (1.2 not tested; 1.4 recommended; tested on Intel UHD 620 with a 1.3 driver)
 - The WebView2 runtime (already present on most Windows 10 and 11 installs)
 - `ffmpeg.exe` and `ffprobe.exe` in your PATH
 
