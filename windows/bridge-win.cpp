@@ -30,6 +30,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,6 +49,11 @@ struct Options {
     float flow{0.5F};
     bool perf{true};
     bool fp16{false};
+    // Raw-file transport: mirrors the Linux bridge's --shm-in/--shm-out.
+    // These are ordinary preallocated raw files, not mmap'd memory.
+    std::string shmIn;
+    std::string shmOut;
+    uint64_t frameCount{0};
 };
 
 [[noreturn]] void fail(const std::string& message) {
@@ -72,6 +78,9 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--no-performance") opts.perf = false;
         else if (arg == "--fp16") opts.fp16 = true;
         else if (arg == "--no-fp16") opts.fp16 = false;
+        else if (arg == "--shm-in") opts.shmIn = value("--shm-in");
+        else if (arg == "--shm-out") opts.shmOut = value("--shm-out");
+        else if (arg == "--frame-count") opts.frameCount = std::stoull(value("--frame-count"));
         else if (arg == "--help") {
             std::cout << "Usage: bridge-win --dll PATH --width W --height H [options]\n";
             std::exit(EXIT_SUCCESS);
@@ -82,25 +91,27 @@ Options parseArgs(int argc, char** argv) {
     if (!opts.width || !opts.height) fail("--width and --height are required");
     if (opts.multiplier < 2) fail("--multiplier must be >= 2");
     if (opts.flow < 0.25F || opts.flow > 1.0F) fail("--flow must be 0.25-1.0");
+    if (!opts.shmIn.empty() && opts.frameCount == 0)
+        fail("--frame-count required with --shm-in");
     return opts;
 }
 
 // Read a whole frame; returns false at clean EOF or a truncated tail.
-bool readExact(uint8_t* data, size_t size) {
+bool readExact(FILE* stream, uint8_t* data, size_t size) {
     size_t done{0};
     while (done < size) {
-        const size_t n{std::fread(data + done, 1, size - done, stdin)};
+        const size_t n{std::fread(data + done, 1, size - done, stream)};
         if (n == 0) return false;
         done += n;
     }
     return true;
 }
 
-void writeAll(const uint8_t* data, size_t size) {
+void writeAll(FILE* stream, const uint8_t* data, size_t size) {
     size_t done{0};
     while (done < size) {
-        const size_t n{std::fwrite(data + done, 1, size - done, stdout)};
-        if (n == 0) fail("Failed to write frame to stdout");
+        const size_t n{std::fwrite(data + done, 1, size - done, stream)};
+        if (n == 0) fail("Failed to write frame to output");
         done += n;
     }
 }
@@ -155,6 +166,41 @@ using FramePtr = std::shared_ptr<Frame>;
 int main(int argc, char** argv) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    // Lightweight capability probe used by the GUI's Vulkan status row.
+    for (int i{1}; i < argc; ++i) {
+        if (std::string(argv[i]) != "--vulkan-check") continue;
+        std::string probeGpu;
+        for (int j{1}; j + 1 < argc; ++j) {
+            if (std::string(argv[j]) == "--gpu") probeGpu = argv[j + 1];
+        }
+        try {
+            const vk::Vulkan probe{
+                "lsfg-vfi", vk::version{1, 0, 0},
+                "lsfg-vfi", vk::version{1, 0, 0},
+                [&probeGpu](const vk::VulkanInstanceFuncs fi,
+                            const std::vector<VkPhysicalDevice>& devices) {
+                    if (probeGpu.empty()) return devices.front();
+                    for (const auto& dev : devices) {
+                        VkPhysicalDeviceProperties2 props{
+                            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+                        fi.GetPhysicalDeviceProperties2(dev, &props);
+                        if (probeGpu == props.properties.deviceName) return dev;
+                    }
+                    return devices.front();
+                }
+            };
+            VkPhysicalDeviceProperties2 props{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            probe.fi().GetPhysicalDeviceProperties2(probe.physdev(), &props);
+            const auto api{props.properties.apiVersion};
+            std::cout << "[bridge] vulkan-api=" << VK_VERSION_MAJOR(api) << "."
+                      << VK_VERSION_MINOR(api) << "." << VK_VERSION_PATCH(api)
+                      << " host-copy=" << (probe.supportsHostImageCopy() ? 1 : 0) << "\n";
+        } catch (const std::exception& e) {
+            std::cout << "[bridge] vulkan-api=unknown host-copy=0 (" << e.what() << ")\n";
+        }
+        return EXIT_SUCCESS;
+    }
     // Large stdio buffers: fewer, bigger syscalls on the pipes.
     static std::vector<char> inBuf(1u << 20);
     static std::vector<char> outBuf(1u << 20);
@@ -181,25 +227,63 @@ int main(int argc, char** argv) {
             }
         };
 
+        const int hcMode{vk.hostImageCopyMode()}; // 0 none, 1 core 1.4, 2 EXT
+        const bool hostCopy{hcMode != 0};
+        std::cerr << "[bridge] host-image-copy: "
+                  << (hcMode == 1 ? "direct (Vulkan 1.4)"
+                     : hcMode == 2 ? "direct (VK_EXT_host_image_copy)"
+                                   : "staging-buffer fallback") << "\n";
+
         HANDLE source0{}, source1{};
+        const VkImageUsageFlags srcUsage{VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            VK_IMAGE_USAGE_SAMPLED_BIT |
+            (hostCopy ? VK_IMAGE_USAGE_HOST_TRANSFER_BIT : 0)};
         std::cerr << "[bridge] creating source images\n";
         vk::Image frame0{vk, extent, VK_FORMAT_R8G8B8A8_UNORM,
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-            std::nullopt, &source0};
+            srcUsage, std::nullopt, &source0};
         vk::Image frame1{vk, extent, VK_FORMAT_R8G8B8A8_UNORM,
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-            std::nullopt, &source1};
+            srcUsage, std::nullopt, &source1};
 
         const uint32_t generated{opts.multiplier - 1};
+        const VkImageUsageFlags dstUsage{VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+            VK_IMAGE_USAGE_SAMPLED_BIT |
+            (hostCopy ? VK_IMAGE_USAGE_HOST_TRANSFER_BIT : 0)};
         std::cerr << "[bridge] creating " << generated << " destination images\n";
         std::vector<vk::Image> destImages;
         std::vector<HANDLE> destHandles;
         for (uint32_t i = 0; i < generated; ++i) {
             HANDLE handle{};
             destImages.emplace_back(vk, extent, VK_FORMAT_R8G8B8A8_UNORM,
-                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                std::nullopt, &handle);
+                dstUsage, std::nullopt, &handle);
             destHandles.push_back(handle);
+        }
+
+        if (hostCopy) {
+            // Host copies require a defined layout; move all images to GENERAL.
+            std::vector<VkImageMemoryBarrier> barriers;
+            auto addBarrier = [&](const vk::Image& image) {
+                barriers.push_back(VkImageMemoryBarrier{
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .srcAccessMask = VK_ACCESS_NONE,
+                    .dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = image.handle(),
+                    .subresourceRange = {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .levelCount = 1, .layerCount = 1}
+                });
+            };
+            addBarrier(frame0);
+            addBarrier(frame1);
+            for (const auto& image : destImages) addBarrier(image);
+            vk::CommandBuffer init{vk};
+            init.begin(vk);
+            init.insertBarriers(vk, barriers);
+            init.end(vk);
+            init.submit(vk);
         }
 
         std::cerr << "[bridge] creating timeline semaphore\n";
@@ -257,34 +341,75 @@ int main(int argc, char** argv) {
 
         // ---- reader thread: prefetch input frames ----
         std::thread reader([&] {
+            FILE* inFile{nullptr};
             try {
+                if (!opts.shmIn.empty()) {
+                    inFile = std::fopen(opts.shmIn.c_str(), "rb");
+                    if (!inFile) fail("Cannot open shared input file: " + opts.shmIn);
+                }
+                FILE* const src{inFile ? inFile : stdin};
                 Frame buf(frameBytes);
+                uint64_t readCount{0};
                 while (true) {
+                    if (inFile && readCount >= opts.frameCount) break;
                     const auto r0{Clock::now()};
-                    const bool ok{readExact(buf.data(), buf.size())};
+                    bool ok{false};
+                    if (inFile) {
+                        // FFmpeg truncates then grows the shared input file.
+                        // Read sequentially and retry short reads after a sleep —
+                        // avoids re-opening/statting the file every 2ms while
+                        // the decoder is writing it (heavy contention).
+                        size_t done{0};
+                        auto lastProgress{Clock::now()};
+                        while (done < buf.size()) {
+                            const size_t n{std::fread(buf.data() + done, 1,
+                                                      buf.size() - done, src)};
+                            if (n > 0) {
+                                done += n;
+                                lastProgress = Clock::now();
+                            } else {
+                                if (Clock::now() - lastProgress > std::chrono::seconds(30))
+                                    fail("Decoder stopped before writing all frames (expected "
+                                         + std::to_string(readCount + 1) + ")");
+                                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                            }
+                        }
+                        ok = true;
+                    } else {
+                        ok = readExact(src, buf.data(), buf.size());
+                    }
                     readMs.fetch_add(std::chrono::duration_cast<Ms>(Clock::now() - r0).count());
                     if (!ok) break;
                     inQ.push(std::make_shared<Frame>(buf));
+                    ++readCount;
                 }
             } catch (...) {
                 readerErr = std::current_exception();
             }
+            if (inFile) std::fclose(inFile);
             inQ.close();
         });
 
         // ---- writer thread: emit outputs in order ----
         std::thread writer([&] {
+            FILE* outFile{nullptr};
             try {
+                if (!opts.shmOut.empty()) {
+                    outFile = std::fopen(opts.shmOut.c_str(), "wb");
+                    if (!outFile) fail("Cannot create shared output file: " + opts.shmOut);
+                }
+                FILE* const sink{outFile ? outFile : stdout};
                 FramePtr frame;
                 while (outQ.pop(frame)) {
                     const auto w0{Clock::now()};
-                    writeAll(frame->data(), frame->size());
+                    writeAll(sink, frame->data(), frame->size());
                     writeMs.fetch_add(std::chrono::duration_cast<Ms>(Clock::now() - w0).count());
                 }
-                std::fflush(stdout);
+                std::fflush(sink);
             } catch (...) {
                 writerErr = std::current_exception();
             }
+            if (outFile) std::fclose(outFile);
         });
 
         // ---- GPU stage on this thread ----
@@ -296,12 +421,42 @@ int main(int argc, char** argv) {
             uint8_t* dstPtr{uploadPtrs[frameIndex % 2]};
             const FramePtr cur = input;
             measure([&] {
-                std::memcpy(dstPtr, cur->data(), frameBytes);
-                vk::CommandBuffer upload{vk};
-                upload.begin(vk);
-                upload.copyBufferToImage(vk, uploadBuffers[frameIndex % 2], dstImage);
-                upload.end(vk);
-                upload.submit(vk);
+                if (hcMode == 1) {
+                    const VkMemoryToImageCopy region{
+                        .pHostPointer = cur->data(),
+                        .imageSubresource = {
+                            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                            .layerCount = 1},
+                        .imageExtent = {opts.width, opts.height, 1}
+                    };
+                    const VkCopyMemoryToImageInfo info{
+                        .dstImage = dstImage.handle(),
+                        .dstImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                        .regionCount = 1, .pRegions = &region
+                    };
+                    vk.df().CopyMemoryToImage(vk.dev(), &info);
+                } else if (hcMode == 2) {
+                    VkMemoryToImageCopyEXT region{
+                        .pHostPointer = cur->data(),
+                        .imageSubresource = {
+                            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                            .layerCount = 1},
+                        .imageExtent = {opts.width, opts.height, 1}
+                    };
+                    const VkCopyMemoryToImageInfoEXT info{
+                        .dstImage = dstImage.handle(),
+                        .dstImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                        .regionCount = 1, .pRegions = &region
+                    };
+                    vk.df().CopyMemoryToImageEXT(vk.dev(), &info);
+                } else {
+                    std::memcpy(dstPtr, cur->data(), frameBytes);
+                    vk::CommandBuffer upload{vk};
+                    upload.begin(vk);
+                    upload.copyBufferToImage(vk, uploadBuffers[frameIndex % 2], dstImage);
+                    upload.end(vk);
+                    upload.submit(vk);
+                }
             }, uploadMs);
 
             measure([&] {
@@ -317,14 +472,44 @@ int main(int argc, char** argv) {
                 if (first) continue; // hold the first frame like the Linux bridge
                 auto out = std::make_shared<Frame>(frameBytes);
                 measure([&] {
-                    vk::CommandBuffer read{vk};
-                    read.begin(vk);
-                    read.copyImageToBuffer(vk, destImages[i], readBuffers[i]);
-                    read.end(vk);
-                    // submit(vk) already waits on a per-frame fence; no
-                    // full-device DeviceWaitIdle needed before reading back.
-                    read.submit(vk);
-                    std::memcpy(out->data(), readPtrs[i], frameBytes);
+                    if (hcMode == 1) {
+                        const VkImageToMemoryCopy region{
+                            .pHostPointer = out->data(),
+                            .imageSubresource = {
+                                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                .layerCount = 1},
+                            .imageExtent = {opts.width, opts.height, 1}
+                        };
+                        const VkCopyImageToMemoryInfo info{
+                            .srcImage = destImages[i].handle(),
+                            .srcImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                            .regionCount = 1, .pRegions = &region
+                        };
+                        vk.df().CopyImageToMemory(vk.dev(), &info);
+                    } else if (hcMode == 2) {
+                        VkImageToMemoryCopyEXT region{
+                            .pHostPointer = out->data(),
+                            .imageSubresource = {
+                                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                .layerCount = 1},
+                            .imageExtent = {opts.width, opts.height, 1}
+                        };
+                        const VkCopyImageToMemoryInfoEXT info{
+                            .srcImage = destImages[i].handle(),
+                            .srcImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                            .regionCount = 1, .pRegions = &region
+                        };
+                        vk.df().CopyImageToMemoryEXT(vk.dev(), &info);
+                    } else {
+                        vk::CommandBuffer read{vk};
+                        read.begin(vk);
+                        read.copyImageToBuffer(vk, destImages[i], readBuffers[i]);
+                        read.end(vk);
+                        // submit(vk) already waits on a per-frame fence; no
+                        // full-device DeviceWaitIdle needed before reading back.
+                        read.submit(vk);
+                        std::memcpy(out->data(), readPtrs[i], frameBytes);
+                    }
                 }, readbackMs);
                 outQ.push(std::move(out));
             }
