@@ -320,7 +320,6 @@
         <button id="bench">Find best settings</button>
       </div>
       <div class="hint" id="benchHint">Tests a 3-second sample across 20 settings — about 30–60s. The winner is applied automatically.</div>
-      <div class="log" id="benchResults" style="display:none;margin-top:10px;white-space:pre-wrap"></div>
       <div class="toggles">
         <label class="toggle"><input type="checkbox" id="performance" checked /> Performance mode</label>
         <label class="toggle"><input type="checkbox" id="audio" checked /> Copy audio</label>
@@ -328,6 +327,7 @@
         <label class="toggle"><input type="checkbox" id="gpuUpscale" /> GPU upscale (VA-API)</label>
         <label class="toggle" title="Shared input file; generated frames still stream to the encoder so all stages overlap"><input type="checkbox" id="shm" /> Shared memory (input)</label>
         <label class="toggle" title="Full shared input+output files; decode, generate and encode run one after another"><input type="checkbox" id="sequential" /> Sequential stages</label>
+        <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection</label>
         <label class="toggle"><input type="checkbox" id="preview" /> Live preview (CPU)</label>
         <label class="toggle"><input type="checkbox" id="rememberInput" /> Remember last video</label>
         <label class="toggle" id="resourceToggle"><input type="checkbox" id="resourceStats" checked /> System resources</label>
@@ -351,7 +351,6 @@
           <div class="toggles">
             <label class="toggle"><input type="checkbox" id="fp16" /> FP16 (unstable on iGPU)</label>
             <label class="toggle"><input type="checkbox" id="gpuDecode" /> GPU decode + scale</label>
-            <label class="toggle"><input type="checkbox" id="sceneDetect" /> Scene detection</label>
             <label class="toggle"><input type="checkbox" id="bigPipes" /> Large pipe buffers</label>
             <label class="toggle"><input type="checkbox" id="lowMem" /> Low-memory encode</label>
             <label class="toggle"><input type="checkbox" id="gpuOverride" /> Custom GPU</label>
@@ -404,6 +403,7 @@ if (isWindows) {
   // Linux-only; Windows uses software x264 encoding and CPU Lanczos scaling.
   document.querySelector("details.experimental")?.remove();
   for (const id of ["vaapi", "gpuUpscale"]) $(id)?.closest("label")?.remove();
+
   if ($("dll")) $("dll").placeholder = "Auto-detected — Lossless.dll or lsfg-vk.dll";
   // System-resource readout is Linux-only.
   $("resourceToggle")?.remove();
@@ -752,9 +752,7 @@ $("bench").addEventListener("click", async () => {
   btn.textContent = "Benchmarking…";
   const hint = $("benchHint");
   hint.textContent = "Running 20 configs on a 3-second sample — about 30–60s…";
-  const box = $("benchResults");
-  box.style.display = "block";
-  box.textContent = "Working…";
+  log("Benchmark: running 20 configs on a 3-second sample…");
 
   try {
     // api() already wraps the body as { opts: body } for Tauri invoke.
@@ -778,7 +776,7 @@ $("bench").addEventListener("click", async () => {
     const best = rows[0];
     lines.push("");
     lines.push(`Best: ${best.height || "full"}p, flow ${best.flow}, lowMem ${best.lowMem ? "on" : "off"} → ${Number(best.fps).toFixed(1)} fps`);
-    box.textContent = lines.join("\n");
+    log("Benchmark results:\n" + lines.join("\n"));
 
     // Apply the winner to the visible settings and persist them.
     $("interpHeight").value = best.height ? String(best.height) : "0";
@@ -788,8 +786,8 @@ $("bench").addEventListener("click", async () => {
     saveSettings();
     hint.textContent = "Applied the best settings — review, then generate.";
   } catch (e) {
-    box.textContent = "Benchmark failed: " + (e?.message || JSON.stringify(e) || String(e));
-    hint.textContent = "Benchmark failed — see details above.";
+    log("Benchmark failed: " + (e?.message || JSON.stringify(e) || String(e)));
+    hint.textContent = "Benchmark failed — see Log.";
   } finally {
     btn.disabled = false;
     btn.textContent = "Find best settings";

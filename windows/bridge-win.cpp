@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <exception>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -49,6 +50,7 @@ struct Options {
     float flow{0.5F};
     bool perf{true};
     bool fp16{false};
+    bool sceneDetect{false};
     // Raw-file transport: mirrors the Linux bridge's --shm-in/--shm-out.
     // These are ordinary preallocated raw files, not mmap'd memory.
     std::string shmIn;
@@ -78,6 +80,7 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--no-performance") opts.perf = false;
         else if (arg == "--fp16") opts.fp16 = true;
         else if (arg == "--no-fp16") opts.fp16 = false;
+        else if (arg == "--scene-detect") opts.sceneDetect = true;
         else if (arg == "--shm-in") opts.shmIn = value("--shm-in");
         else if (arg == "--shm-out") opts.shmOut = value("--shm-out");
         else if (arg == "--frame-count") opts.frameCount = std::stoull(value("--frame-count"));
@@ -113,6 +116,19 @@ void writeAll(FILE* stream, const uint8_t* data, size_t size) {
         const size_t n{std::fwrite(data + done, 1, size - done, stream)};
         if (n == 0) fail("Failed to write frame to output");
         done += n;
+    }
+}
+
+// Sparse luminance sample used for cheap scene-cut detection.
+void sampleLuma(const uint8_t* pixels, uint32_t width, uint32_t height,
+                std::vector<uint8_t>& samples) {
+    constexpr uint32_t stride{8};
+    size_t index{0};
+    for (uint32_t y{0}; y < height; y += stride) {
+        for (uint32_t x{0}; x < width; x += stride) {
+            const uint8_t* p{pixels + (static_cast<size_t>(y) * width + x) * 4};
+            samples.at(index++) = static_cast<uint8_t>((p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8);
+        }
     }
 }
 
@@ -393,33 +409,68 @@ int main(int argc, char** argv) {
         // ---- writer thread: emit outputs in order ----
         std::thread writer([&] {
             FILE* outFile{nullptr};
+            FILE* sink{nullptr};
             try {
                 if (!opts.shmOut.empty()) {
                     outFile = std::fopen(opts.shmOut.c_str(), "wb");
                     if (!outFile) fail("Cannot create shared output file: " + opts.shmOut);
                 }
-                FILE* const sink{outFile ? outFile : stdout};
-                FramePtr frame;
-                while (outQ.pop(frame)) {
-                    const auto w0{Clock::now()};
-                    writeAll(sink, frame->data(), frame->size());
-                    writeMs.fetch_add(std::chrono::duration_cast<Ms>(Clock::now() - w0).count());
-                }
-                std::fflush(sink);
+                sink = outFile ? outFile : stdout;
             } catch (...) {
                 writerErr = std::current_exception();
             }
+            FramePtr frame;
+            // Even after a write failure, keep draining the queue: otherwise
+            // the GPU stage blocks on a full outQ and the bridge never exits.
+            while (outQ.pop(frame)) {
+                if (!sink) continue;
+                try {
+                    const auto w0{Clock::now()};
+                    writeAll(sink, frame->data(), frame->size());
+                    writeMs.fetch_add(std::chrono::duration_cast<Ms>(Clock::now() - w0).count());
+                } catch (...) {
+                    if (!writerErr) writerErr = std::current_exception();
+                    sink = nullptr;
+                }
+            }
+            if (sink) std::fflush(sink);
             if (outFile) std::fclose(outFile);
         });
 
         // ---- GPU stage on this thread ----
         std::exception_ptr gpuErr{nullptr};
+        uint32_t sceneCuts{0};
         try {
+        const size_t sampleCount{
+            (static_cast<size_t>(opts.width) + 7) / 8 *
+            ((static_cast<size_t>(opts.height) + 7) / 8)};
+        std::vector<uint8_t> prevSamples(sampleCount, 0), curSamples(sampleCount, 0);
         FramePtr input;
         while (inQ.pop(input)) {
             vk::Image& dstImage{frameIndex % 2 == 0 ? frame0 : frame1};
             uint8_t* dstPtr{uploadPtrs[frameIndex % 2]};
             const FramePtr cur = input;
+
+            bool sceneCut{false};
+            if (opts.sceneDetect) {
+                sampleLuma(cur->data(), opts.width, opts.height, curSamples);
+                if (frameIndex > 0) {
+                    uint64_t total{0};
+                    for (size_t k{0}; k < sampleCount; ++k) {
+                        total += static_cast<uint64_t>(std::abs(
+                            static_cast<int>(curSamples[k]) - static_cast<int>(prevSamples[k])));
+                    }
+                    const double meanDifference{static_cast<double>(total) / sampleCount};
+                    if (meanDifference >= 45.0) {
+                        sceneCut = true;
+                        ++sceneCuts;
+                        std::cerr << "[bridge] scene cut at frame " << frameIndex
+                                  << " (mean luma diff " << meanDifference << ")\n";
+                    }
+                }
+                prevSamples.swap(curSamples);
+            }
+
             measure([&] {
                 if (hcMode == 1) {
                     const VkMemoryToImageCopy region{
@@ -465,11 +516,18 @@ int main(int argc, char** argv) {
             }, generateMs);
 
             const bool first{frameIndex == 0};
+            auto passthrough = [&] { return std::make_shared<Frame>(*cur); };
             for (uint32_t i = 0; i < generated; ++i) {
                 measure([&] {
                     if (!sync.wait(vk, value++)) fail("timeline semaphore wait failed");
                 }, generateMs);
                 if (first) continue; // hold the first frame like the Linux bridge
+                if (sceneCut) {
+                    // Two source frames are unrelated across a cut: don't read
+                    // back lsfg's generated frame; hold the current frame.
+                    outQ.push(passthrough());
+                    continue;
+                }
                 auto out = std::make_shared<Frame>(frameBytes);
                 measure([&] {
                     if (hcMode == 1) {
@@ -513,9 +571,9 @@ int main(int argc, char** argv) {
                 }, readbackMs);
                 outQ.push(std::move(out));
             }
-            // Keep the first frame twice so output length stays N * multiplier.
-            outQ.push(std::make_shared<Frame>(*cur));
-            if (frameIndex == 0) outQ.push(std::make_shared<Frame>(*cur));
+            // Keep the current frame for output-length parity.
+            outQ.push(passthrough());
+            if (frameIndex == 0) outQ.push(passthrough());
 
             ++frameIndex;
             if (frameIndex % 30 == 0) {
@@ -546,6 +604,8 @@ int main(int argc, char** argv) {
         backend.closeContext(ctx);
         std::cerr << "[bridge] Done: " << frameIndex << " input frames, "
                   << frameIndex * opts.multiplier << " output frames\n";
+        if (opts.sceneDetect)
+            std::cerr << "[bridge] scene cuts held: " << sceneCuts << "\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
         std::cerr << "[bridge] Error: " << e.what() << "\n";

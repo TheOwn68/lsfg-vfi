@@ -18,9 +18,9 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 - your lsfg-vk source tree (build-time only)
 - FFmpeg with VA-API support
 
-## Windows beta (1.3.0-beta.3)
+## Windows beta (1.4.0)
 
-A Windows build is available as a **beta** release asset: `lsfg-vfi-1.3.0-beta.3-windows-x86_64.zip`.
+A Windows build is available as a **beta** release asset: `lsfg-vfi-1.4.0-windows-x86_64.zip`.
 
 Unzip it anywhere, keep `lsfg-vfi.exe`, `bridge.exe` and `WebView2Loader.dll` together, and run `lsfg-vfi.exe`. You need:
 
@@ -32,7 +32,7 @@ Point the DLL field at your own **Lossless.dll** (from Lossless Scaling). The Wi
 
 Windows interpolation ran at roughly 40 fps on a 852×480 2× test clip; upscale-only is faster. VA-API is Linux-only, so encoding uses software x264 with an ultrafast preset.
 
-⚠️ This is a beta: **not all features were tested on Windows**. Benchmark mode, audio muxing, drag-and-drop, scene detection, custom GPU selection and the experimental Linux options are unverified on Windows. Report anything broken.
+⚠️ This is a beta: **not all features were tested on Windows**. Audio muxing, drag-and-drop, custom GPU selection and the experimental Linux options are unverified on Windows. Report anything broken.
 
 ⚠️ The Windows bridge is derived from the GPL-3.0 lsfg-vk Windows fork. The zip includes the GPL license and a `SOURCE` folder with our bridge source and the patched fork files; the rest of the fork source is at <https://github.com/56TR/lsfg-vk-windows>.
 
