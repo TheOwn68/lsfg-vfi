@@ -20,9 +20,20 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/lsfg-vfi"
-# Pin the source to a released tag. Cloning the default branch can fetch code
-# newer or older than the installer that is actually running.
-LSFG_VFI_VERSION="${LSFG_VFI_VERSION:-v1.3.1}"
+# Resolve the newest stable release at runtime, so one downloaded installer
+# keeps working across updates. LSFG_VFI_VERSION overrides it; the pinned tag
+# is only a fallback when offline or GitHub is unreachable.
+LSFG_VFI_VERSION="${LSFG_VFI_VERSION:-}"
+if [ -z "$LSFG_VFI_VERSION" ] && command -v curl >/dev/null 2>&1; then
+  LSFG_VFI_VERSION="$(
+    curl -fsSL --max-time 10 \
+      https://api.github.com/repos/TheOwn68/lsfg-vfi/releases/latest 2>/dev/null \
+      | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 \
+      | cut -d'"' -f4 || true
+  )"
+fi
+LSFG_VFI_VERSION="${LSFG_VFI_VERSION:-v1.4.0}"
+echo "Source version: $LSFG_VFI_VERSION"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUN="$HOME/.bun/bin/bun"
 CHECK_ONLY=0

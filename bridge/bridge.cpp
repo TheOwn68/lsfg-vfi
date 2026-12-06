@@ -80,10 +80,24 @@ struct Options {
     uint32_t multiplier = 2;
     bool performance = true;
     bool fp16 = false;
+    bool sceneDetect = false;
 };
 
 [[noreturn]] void fail(const std::string& message) {
     throw std::runtime_error(message);
+}
+
+// Sparse luminance sample used for cheap scene-cut detection in the bridge.
+void sampleLuma(const std::vector<uint8_t>& pixels, uint32_t width, uint32_t height,
+                std::vector<uint8_t>& samples) {
+    constexpr uint32_t stride{8};
+    size_t index{0};
+    for (uint32_t y{0}; y < height; y += stride) {
+        for (uint32_t x{0}; x < width; x += stride) {
+            const uint8_t* p{pixels.data() + (static_cast<size_t>(y) * width + x) * 4};
+            samples.at(index++) = static_cast<uint8_t>((p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8);
+        }
+    }
 }
 
 Options parseArgs(int argc, char** argv) {
@@ -108,6 +122,7 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--no-performance") opts.performance = false;
         else if (arg == "--fp16") opts.fp16 = true;
         else if (arg == "--no-fp16") opts.fp16 = false;
+        else if (arg == "--scene-detect") opts.sceneDetect = true;
         else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: bridge --dll PATH --width W --height H [options]\n"
                       << "  --gpu NAME           Vulkan device name/PCI id\n"
@@ -115,7 +130,8 @@ Options parseArgs(int argc, char** argv) {
                       << "  --multiplier INT     Output frames per input (default 2)\n"
                       << "  --performance        Performance mode (default on)\n"
                       << "  --no-performance     Disable performance mode\n"
-                      << "  --fp16 / --no-fp16   FP16 shaders (default off)\n";
+                      << "  --fp16 / --no-fp16   FP16 shaders (default off)\n"
+                      << "  --scene-detect       Hold frames across scene cuts (no ghosting)\n";
             std::exit(EXIT_SUCCESS);
         } else {
             fail("Unknown argument: " + arg);
@@ -804,11 +820,38 @@ int main(int argc, char** argv) {
             return readExact(STDIN_FILENO, input, frameBytes);
         };
 
+        const size_t sampleCount{
+            (static_cast<size_t>(opts.width) + 7) / 8 *
+            ((static_cast<size_t>(opts.height) + 7) / 8)};
+        std::vector<uint8_t> prevSamples(sampleCount, 0), curSamples(sampleCount, 0);
+        uint32_t sceneCuts{0};
+
         auto lastEnd{Clock::now()};
         while (nextFrame()) {
             // Time spent in the blocking stdin read since the last iteration.
             if (!reader)
                 readMs += std::chrono::duration_cast<Ms>(Clock::now() - lastEnd).count();
+
+            bool sceneCut{false};
+            if (opts.sceneDetect) {
+                sampleLuma(input, opts.width, opts.height, curSamples);
+                if (frameIndex > 0) {
+                    uint64_t total{0};
+                    for (size_t i{0}; i < sampleCount; ++i) {
+                        total += static_cast<uint64_t>(std::abs(
+                            static_cast<int>(curSamples[i]) - static_cast<int>(prevSamples[i])));
+                    }
+                    const double meanDifference{static_cast<double>(total) / sampleCount};
+                    if (meanDifference >= 45.0) {
+                        sceneCut = true;
+                        ++sceneCuts;
+                        std::cerr << "[bridge] scene cut at frame " << frameIndex
+                                  << " (mean luma diff " << meanDifference << ")\n";
+                    }
+                }
+                prevSamples.swap(curSamples);
+            }
+
             measure([&] {
                 if (copy) {
                     uploadFrame13(*copy, *device, dld, *source, opts.width, opts.height,
@@ -848,15 +891,16 @@ int main(int argc, char** argv) {
                     timelineValue++;
                 }, generateMs);
 
-                if (frameIndex > 0) {
+                if (frameIndex > 0 && !sceneCut) {
                     measure([&] {
                         readbackGenerated(ctx, copy, *device, dld, *destination,
                                           opts.width, opts.height, output);
                     }, readbackMs);
                     measure([&] { emit(output); }, writeMs);
                 } else {
-                    // No previous frame exists yet — hold the first frame so
-                    // output length stays exactly N * multiplier frames.
+                    // First frame, or a scene cut: the two source frames are
+                    // unrelated, so interpolation would ghost. Hold the current
+                    // frame instead and keep the output length unchanged.
                     measure([&] { emit(input); }, writeMs);
                 }
             }
@@ -883,6 +927,8 @@ int main(int argc, char** argv) {
         const uint64_t written{frameIndex * opts.multiplier};
         std::cerr << "[bridge] Done: " << frameIndex << " input frames, "
                   << written << " output frames in " << secs << "s\n";
+        if (opts.sceneDetect)
+            std::cerr << "[bridge] scene cuts held: " << sceneCuts << "\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
         std::cerr << "[bridge] Error: " << e.what() << "\n";

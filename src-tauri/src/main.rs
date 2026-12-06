@@ -653,6 +653,7 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         if opts.fp16 { "--fp16".into() } else { "--no-fp16".into() },
     ];
     if opts.big_pipes { bridge_args.push("--big-pipes".into()); }
+    if opts.scene_detect { bridge_args.push("--scene-detect".into()); }
     if !opts.gpu.is_empty() {
         bridge_args.push("--gpu".into());
         bridge_args.push(opts.gpu.clone());
@@ -682,13 +683,12 @@ fn run_pipeline(opts: RunOptions, job: Arc<Mutex<Job>>, state: &AppState, id: &s
         ]);
     } else {
         decode_args.extend([
-            "-v".into(), if opts.scene_detect { "info".into() } else { "error".into() },
+            "-v".into(), "error".into(),
             "-progress".into(), "pipe:2".into(), "-nostats".into(),
         "-stats_period".into(), "0.1".into(),
             "-y".into(), "-i".into(), opts.input.clone(),
         ]);
         let mut filters: Vec<String> = Vec::new();
-        if opts.scene_detect { filters.push("scdet=threshold=0.4".into()); }
         if scaled {
             filters.push(format!("scale={}:{}:flags={}",
                 interp_w, interp_h,
@@ -1143,18 +1143,38 @@ fn bench_one(opts: &BenchOptions, height: u32, flow: f64, low_mem: bool,
 
     let mut eargs: Vec<String> = vec![
         "-v".into(), "error".into(),
-        "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
-        "-filter_hw_device".into(), "va".into(),
         "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
         "-s".into(), format!("{}x{}", iw, ih),
         "-r".into(), out_fps.to_string(),
         "-i".into(), "-".into(),
-        "-vf".into(), format!("{}format=nv12,hwupload",
-            if scaled { format!("scale={}:{}:flags=lanczos,", opts.width, opts.height) }
-            else { String::new() }),
-        "-c:v".into(), "h264_vaapi".into(), "-qp".into(), "20".into(),
     ];
-    if low_mem { eargs.extend(["-low_power".into(), "1".into()]); }
+    #[cfg(windows)]
+    {
+        // Windows has no VA-API: use the same software x264 path as the app.
+        let vf = if scaled {
+            format!("scale={}:{}:flags=lanczos,format=yuv420p", opts.width, opts.height)
+        } else {
+            "format=yuv420p".to_string()
+        };
+        eargs.extend([
+            "-vf".into(), vf,
+            "-c:v".into(), "libx264".into(),
+            "-preset".into(), "ultrafast".into(),
+            "-crf".into(), "18".into(),
+        ]);
+    }
+    #[cfg(not(windows))]
+    {
+        eargs.extend([
+            "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
+            "-filter_hw_device".into(), "va".into(),
+            "-vf".into(), format!("{}format=nv12,hwupload",
+                if scaled { format!("scale={}:{}:flags=lanczos,", opts.width, opts.height) }
+                else { String::new() }),
+            "-c:v".into(), "h264_vaapi".into(), "-qp".into(), "20".into(),
+        ]);
+        if low_mem { eargs.extend(["-low_power".into(), "1".into()]); }
+    }
     eargs.extend(["-y".into(), out_s]);
 
     let started = std::time::Instant::now();
@@ -1177,13 +1197,46 @@ fn bench_one(opts: &BenchOptions, height: u32, flow: f64, low_mem: bool,
     let mut ein = encode.stdin.take().unwrap();
     let out_pipe = thread::spawn(move || { let _ = io::copy(&mut bout, &mut ein); });
 
-    let mut log = String::new();
     let mut berr = bridge.stderr.take().unwrap();
-    let _ = berr.read_to_string(&mut log);
+    let log_thread = thread::spawn(move || {
+        let mut log = String::new();
+        let _ = berr.read_to_string(&mut log);
+        log
+    });
 
-    let ds = decode.wait().map_err(|e| e.to_string())?;
-    let bs = bridge.wait().map_err(|e| e.to_string())?;
-    let es = encode.wait().map_err(|e| e.to_string())?;
+    // Never block the UI forever on a failed stage. Poll with a deadline and
+    // kill the pipeline if one process refuses to exit.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    let (ds, bs, es) = loop {
+        let ds = decode.try_wait().map_err(|e| e.to_string())?;
+        let bs = bridge.try_wait().map_err(|e| e.to_string())?;
+        let es = encode.try_wait().map_err(|e| e.to_string())?;
+        if let (Some(ds), Some(bs), Some(es)) = (ds, bs, es) {
+            break (ds, bs, es);
+        }
+        // Decode and bridge can both finish before FFmpeg drains the last
+        // encoded frames — that is normal. Only the encoder exiting early
+        // means a broken pipe; kill the survivors instead of hanging forever.
+        if es.is_some() {
+            let _ = decode.kill();
+            let _ = bridge.kill();
+            let _ = encode.kill();
+            let early_log = log_thread.join().unwrap_or_default();
+            return Err(format!(
+                "benchmark pipeline stopped early (decode {}, bridge {}, encode {}): {}",
+                ds.is_some(), bs.is_some(), es.is_some(), early_log.trim()));
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = decode.kill();
+            let _ = bridge.kill();
+            let _ = encode.kill();
+            return Err(format!(
+                "benchmark pipeline timed out (decode {}, bridge {}, encode {})",
+                ds.is_some(), bs.is_some(), es.is_some()));
+        }
+        thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let log = log_thread.join().unwrap_or_default();
     let _ = in_pipe.join();
     let _ = out_pipe.join();
     let secs = started.elapsed().as_secs_f64().max(0.001);
