@@ -22,11 +22,21 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 
 A Windows build is available as a **beta** release asset: `lsfg-vfi-1.4.0-windows-x86_64.zip`.
 
-Unzip it anywhere, keep `lsfg-vfi.exe`, `bridge.exe` and `WebView2Loader.dll` together, and run `lsfg-vfi.exe`. You need:
+You need:
 
-- Windows 10 or 11 with a Vulkan 1.2+ GPU (1.2 not tested; 1.4 recommended; tested on Intel UHD 620 with a 1.3 driver)
+- Windows 10 or 11 with a Vulkan 1.2+ GPU (1.2 not tested; 1.4 recommended; tested on Intel UHD 620 with a 1.3 driver). Update your Intel/AMD/NVIDIA GPU driver if Vulkan probes fail.
 - The WebView2 runtime (already present on most Windows 10 and 11 installs)
 - `ffmpeg.exe` and `ffprobe.exe` in your PATH
+
+To install FFmpeg if it is missing:
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+```
+
+Then reopen your terminal so PATH updates. The `install.exe` release asset also installs FFmpeg and WebView2 for you.
+
+Unzip the release zip anywhere, keep `lsfg-vfi.exe`, `bridge.exe` and `WebView2Loader.dll` together, and run `lsfg-vfi.exe`.
 
 Point the DLL field at your own **Lossless.dll** (from Lossless Scaling). The Windows bridge uses the lsfg-vk Windows fork's single-device Vulkan path and reads shaders from `Lossless.dll`; `lsfg-vk.dll` is not used on Windows.
 
@@ -35,6 +45,44 @@ Windows interpolation ran at roughly 40 fps on a 852×480 2× test clip; upscale
 ⚠️ This is a beta: **not all features were tested on Windows**. Audio muxing, drag-and-drop, custom GPU selection and the experimental Linux options are unverified on Windows. Report anything broken.
 
 ⚠️ The Windows bridge is derived from the GPL-3.0 lsfg-vk Windows fork. The zip includes the GPL license and a `SOURCE` folder with our bridge source and the patched fork files; the rest of the fork source is at <https://github.com/56TR/lsfg-vk-windows>.
+
+## macOS beta
+
+A macOS build is available as a **beta** release asset:
+`lsfg-vfi-1.4.1-macos-x86_64-beta.zip` (Intel, tested) and
+`lsfg-vfi-1.4.1-macos-arm64-UNTESTED-beta.zip` (Apple Silicon, **not tested** —
+no Apple Silicon hardware was available during development).
+
+Verified on an Intel Mac (MacBookPro15,2, Intel UHD Graphics 620, MoltenVK 1.4.2, macOS 26.7.3): a 240-frame 852×480 clip interpolated to 480 frames and encoded to H.264. Apple Silicon support is unverified.
+
+You need:
+
+- macOS 11 or later
+- Homebrew, then the Vulkan runtime, MoltenVK, and FFmpeg:
+
+```bash
+brew install vulkan-loader molten-vk ffmpeg
+```
+
+- Your own **Lossless.dll** from Lossless Scaling (not bundled). The macOS bridge uses the GPL lsfg-vk Windows-fork backend and reads shaders from `Lossless.dll`; the v2 `lsfg-vk.dll` is not used here.
+
+Install:
+
+1. Download and unzip the macOS beta zip.
+2. Move `lsfg-vfi.app` to `/Applications` or `~/Applications`.
+3. The build is unsigned, so clear quarantine if Gatekeeper blocks launch:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/lsfg-vfi.app
+open /Applications/lsfg-vfi.app
+```
+
+4. In the app, set **Advanced settings → lsfg-vk.dll** to the full path of your `Lossless.dll`. The field label is shared with other platforms; on macOS it expects `Lossless.dll`.
+5. Pick a video and run Generate. Encoding uses VideoToolbox (`h264_videotoolbox`, with software fallback).
+
+⚠️ This is a beta: **not all features were tested on macOS**. Scene detection, audio muxing and other advanced options verified only in limited bridge tests — report anything broken.
+
+⚠️ The macOS app bundle links the Homebrew Vulkan loader and finds FFmpeg via PATH or standard Homebrew locations. The zip includes the GPL license, beta notes, and a `SOURCE` folder with the macOS bridge source and the vendored GPL fork backend sources used to build it.
 
 ## Getting the lsfg-vk DLL
 
