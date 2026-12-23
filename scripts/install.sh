@@ -224,9 +224,6 @@ if [ "$CHECK_ONLY" = 1 ]; then
   exit 0
 fi
 
-# Locate bun binary for the rest of the script.
-if have "$BUN"; then BUN_BIN="$BUN"; else BUN_BIN="$(command -v bun)"; fi
-
 # --- lsfg-vk source -------------------------------------------------------
 info "Preparing lsfg-vk source"
 if [ -n "${LSFG_SRC:-}" ] && [ -d "$LSFG_SRC/lsfg-vk-pipeline" ]; then
