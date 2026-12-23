@@ -336,13 +336,27 @@ info "Building CPUI GUI"
 info "Packaging AppImage"
 TOOL_DIR="$CACHE/tools"
 mkdir -p "$TOOL_DIR"
-TOOL="$TOOL_DIR/appimagetool-x86_64.AppImage"
+case "$(uname -m)" in
+  x86_64|amd64)  TOOL_ARCH="x86_64" ;;
+  aarch64|arm64) TOOL_ARCH="aarch64" ;;
+  armv7l|armhf)  TOOL_ARCH="armhf" ;;
+  i686|i386)     TOOL_ARCH="i686" ;;
+  *) echo "ERROR: unsupported architecture $(uname -m) for AppImage packaging." >&2; exit 1 ;;
+esac
+TOOL="$TOOL_DIR/appimagetool-${TOOL_ARCH}.AppImage"
 if [ ! -x "$TOOL" ]; then
-  info "Downloading appimagetool to $TOOL"
-  curl -fsSL --retry 3 \
-    -o "$TOOL" \
-    https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-  chmod +x "$TOOL"
+  TOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${TOOL_ARCH}.AppImage"
+  TOOL_TMP="${TOOL}.tmp.$$"
+  info "Downloading appimagetool ($TOOL_ARCH) to $TOOL"
+  curl -fsSL --http1.1 --retry 3 -o "$TOOL_TMP" "$TOOL_URL"
+  # AppImage runtimes are ELF binaries; reject partial or HTML responses.
+  if ! head -c 4 "$TOOL_TMP" | grep -q $'\x7fELF'; then
+    rm -f "$TOOL_TMP"
+    echo "ERROR: downloaded appimagetool is not an ELF executable: $TOOL_URL" >&2
+    exit 1
+  fi
+  chmod +x "$TOOL_TMP"
+  mv -f "$TOOL_TMP" "$TOOL"
 fi
 
 APPDIR="$ROOT/dist-appimage/AppDir"
@@ -371,7 +385,7 @@ printf '[Desktop Entry]\nType=Application\nName=lsfg-vfi\nGenericName=Video fram
 cp "$APPDIR/lsfg-vfi.desktop" "$APPDIR/usr/share/applications/lsfg-vfi.desktop"
 mkdir -p "$ROOT/dist-appimage"
 APP="$ROOT/dist-appimage/lsfg-vfi-cpui-${VERSION}-x86_64.AppImage"
-APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "$APPDIR" "$APP"
+APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --appimage-extract-and-run "$APPDIR" "$APP"
 if [ ! -f "$APP" ]; then
   echo "AppImage was not produced." >&2
   exit 1
