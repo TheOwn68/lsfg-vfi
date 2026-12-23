@@ -242,7 +242,12 @@ elif [ -d "$LSFG_DIR/lsfg-vk-pipeline" ]; then
       echo "Cached lsfg-vk is stale/dirty; backing it up to $BACKUP"
       mv "$LSFG_DIR" "$BACKUP"
       echo "Cloning fresh lsfg-vk (CC-BY-NC-ND-4.0) into $LSFG_DIR"
-      git clone --depth 1 https://git.lsfg-vk.dev/lsfg-vk.git "$LSFG_DIR"
+      if ! git clone --depth 1 https://git.lsfg-vk.dev/lsfg-vk.git "$LSFG_DIR"; then
+        echo "ERROR: could not fetch lsfg-vk; restoring your cached copy." >&2
+        rm -rf "$LSFG_DIR"
+        mv "$BACKUP" "$LSFG_DIR"
+        exit 1
+      fi
       SRC="$LSFG_DIR"
     fi
   fi
