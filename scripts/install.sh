@@ -32,7 +32,20 @@ if [ -z "$LSFG_VFI_VERSION" ] && command -v curl >/dev/null 2>&1; then
       | cut -d'"' -f4 || true
   )"
 fi
-LSFG_VFI_VERSION="${LSFG_VFI_VERSION:-v1.4.0}"
+if [ -z "$LSFG_VFI_VERSION" ] && command -v git >/dev/null 2>&1; then
+  # Fallback when the API is unreachable or rate-limited: newest semver tag.
+  LSFG_VFI_VERSION="$(
+    git ls-remote --tags --refs https://github.com/TheOwn68/lsfg-vfi.git 2>/dev/null \
+      | sed 's#.*refs/tags/##' \
+      | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+      | sort -V | tail -1 || true
+  )"
+fi
+if [ -z "$LSFG_VFI_VERSION" ]; then
+  echo "ERROR: could not determine the latest lsfg-vfi release." >&2
+  echo "Set it explicitly and rerun, e.g.: LSFG_VFI_VERSION=v1.5.0 $0" >&2
+  exit 1
+fi
 echo "Source version: $LSFG_VFI_VERSION"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUN="$HOME/.bun/bin/bun"
