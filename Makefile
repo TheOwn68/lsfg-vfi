@@ -15,8 +15,10 @@ PIPELINE_SRCS := \
 	$(LSFG_SRC)/lsfg-vk-pipeline/src/lsfgvk.cpp \
 	$(LSFG_SRC)/lsfg-vk-pipeline/src/library.cpp \
 	$(LSFG_SRC)/lsfg-vk-pipeline/src/library/dll.cpp \
+	$(wildcard $(LSFG_SRC)/lsfg-vk-pipeline/src/library/patch.cpp) \
 	$(LSFG_SRC)/lsfg-vk-pipeline/src/pipeline.cpp \
 	$(LSFG_SRC)/lsfg-vk-pipeline/src/pipelines/v3_1.cpp \
+	$(wildcard $(LSFG_SRC)/lsfg-vk-pipeline/src/pipelines/v4_0.cpp) \
 	$(LSFG_SRC)/lsfg-vk-helper/src/vkhelper.cpp
 
 INCLUDES := \

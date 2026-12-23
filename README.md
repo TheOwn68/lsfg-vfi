@@ -82,6 +82,18 @@ open /Applications/lsfg-vfi.app
 
 ⚠️ The macOS app bundle links the Homebrew Vulkan loader and finds FFmpeg via PATH or standard Homebrew locations. The zip includes the GPL license, beta notes, and a `SOURCE` folder with the macOS bridge source and the vendored GPL fork backend sources used to build it.
 
+## Native CPUI build (Linux and Windows)
+
+A native Rust GUI port lives in [`cpui/`](cpui/README.md), built on
+[CPUI](https://github.com/DEEIX-AI/cpui) instead of Tauri/WebView. It renders on the
+CPU, so it needs no WebView runtime.
+
+- Linux: `lsfg-vfi-cpui-1.4.0-x86_64.AppImage` release asset (tested on Intel UHD 620 with VA-API).
+- Windows: `lsfg-vfi-cpui-windows-x86_64.zip` release asset (tested on Windows 10, software x264).
+- The Model selector offers LSFG **3.1** (default) and **4.0**. 4.0 needs lsfg-vk 2.1.0+
+  and LSFG 4 shaders in the DLL, has no performance mode, and is disabled on Windows.
+- You still supply your own `lsfg-vk.dll` (Linux) or `Lossless.dll` (Windows).
+
 ## Getting the lsfg-vk DLL
 
 lsfg-vfi does not include `lsfg-vk.dll`. You get it from your own copy of **Lossless Scaling** on Steam — it ships on a beta branch, not the default one:

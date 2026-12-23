@@ -76,6 +76,15 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--height") opts.height = std::stoul(value("--height"));
         else if (arg == "--multiplier") opts.multiplier = std::stoul(value("--multiplier"));
         else if (arg == "--flow") opts.flow = std::stof(value("--flow"));
+        else if (arg == "--model") {
+            const std::string model{value("--model")};
+            if (model == "4.0") {
+                // The fork backend reads shader chains from Lossless.dll and
+                // has no LSFG 4 pipeline yet.
+                std::cerr << "[bridge] Model 4.0 requested, but the Windows "
+                             "backend only supports 3.1; using 3.1\n";
+            }
+        }
         else if (arg == "--performance") opts.perf = true;
         else if (arg == "--no-performance") opts.perf = false;
         else if (arg == "--fp16") opts.fp16 = true;

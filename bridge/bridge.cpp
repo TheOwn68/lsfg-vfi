@@ -78,6 +78,7 @@ struct Options {
     uint32_t height = 0;
     float flow = 0.5F;
     uint32_t multiplier = 2;
+    std::string model = "3.1";
     bool performance = true;
     bool fp16 = false;
     bool sceneDetect = false;
@@ -118,6 +119,7 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--height") opts.height = static_cast<uint32_t>(std::stoul(needsValue("--height")));
         else if (arg == "--flow") opts.flow = std::stof(needsValue("--flow"));
         else if (arg == "--multiplier") opts.multiplier = static_cast<uint32_t>(std::stoul(needsValue("--multiplier")));
+        else if (arg == "--model") opts.model = needsValue("--model");
         else if (arg == "--performance") opts.performance = true;
         else if (arg == "--no-performance") opts.performance = false;
         else if (arg == "--fp16") opts.fp16 = true;
@@ -128,7 +130,8 @@ Options parseArgs(int argc, char** argv) {
                       << "  --gpu NAME           Vulkan device name/PCI id\n"
                       << "  --flow FLOAT         Flow scale 0.25-1.0 (default 0.5)\n"
                       << "  --multiplier INT     Output frames per input (default 2)\n"
-                      << "  --performance        Performance mode (default on)\n"
+                      << "  --model VERSION      LSFG model: 3.1 (default) or 4.0\n"
+                      << "  --performance        Performance mode (default on; not available in 4.0)\n"
                       << "  --no-performance     Disable performance mode\n"
                       << "  --fp16 / --no-fp16   FP16 shaders (default off)\n"
                       << "  --scene-detect       Hold frames across scene cuts (no ghosting)\n";
@@ -703,8 +706,22 @@ int main(int argc, char** argv) {
         const lsfgvk::Instance lsfgInstance{
             opts.gpu, std::filesystem::path(opts.dll), opts.fp16
         };
+        lsfgvk::Model model{lsfgvk::Model::LSFG3_1};
+        bool performance{opts.performance};
+        if (opts.model == "4.0") {
+            const auto supported{lsfgInstance.supportedModels()};
+            if (std::find(supported.begin(), supported.end(), lsfgvk::Model::LSFG4_0)
+                    != supported.end()) {
+                model = lsfgvk::Model::LSFG4_0;
+                performance = false; // 4.0 has no performance mode
+            } else {
+                std::cerr << "[bridge] Model 4.0 requested, but the DLL has no "
+                             "LSFG 4 shaders; using 3.1\n";
+            }
+        }
         lsfgvk::Context ctx{
-            lsfgInstance, opts.width, opts.height, opts.flow, opts.performance
+            lsfgInstance, opts.width, opts.height, model,
+            opts.flow, performance
         };
 
         const auto fds{ctx.exportFds()};
