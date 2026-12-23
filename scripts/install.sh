@@ -266,7 +266,7 @@ if [ ! -d "$SRC/lsfg-vk-pipeline" ] && [ -d "$SRC/src/lsfg-vk-pipeline" ]; then
 fi
 # The bridge uses the LSFG 4.0 model API from lsfg-vk 2.1.0+. Catch an old or
 # half-updated tree here instead of failing later inside the C++ compile.
-if ! grep -q "Model" "$SRC/lsfg-vk-pipeline/include/lsfg-vk/lsfgvk.hpp" 2>/dev/null; then
+if ! grep -q "enum class .*Model" "$SRC/lsfg-vk-pipeline/include/lsfg-vk/lsfgvk.hpp" 2>/dev/null; then
   echo "ERROR: lsfg-vk source at $SRC is older than 2.1.0 (no LSFG Model API)." >&2
   echo "       Update it: git -C \"$SRC\" pull --ff-only" >&2
   echo "       or point at a clean checkout: LSFG_SRC=/path/to/lsfg-vk $0" >&2
