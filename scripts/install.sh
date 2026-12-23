@@ -230,10 +230,21 @@ if [ -n "${LSFG_SRC:-}" ] && [ -d "$LSFG_SRC/lsfg-vk-pipeline" ]; then
   SRC="$LSFG_SRC"
 elif [ -d "$LSFG_DIR/lsfg-vk-pipeline" ]; then
   SRC="$LSFG_DIR"
-  # Do not hide failures: a dirty tree makes pull abort and leaves old sources.
-  if ! git -C "$LSFG_DIR" pull --ff-only; then
-    echo "WARNING: could not update lsfg-vk in $LSFG_DIR (local changes?)." >&2
-    echo "         Use a clean checkout: LSFG_SRC=/path/to/lsfg-vk-2.1.0 $0" >&2
+  # A dirty cache can block `git pull --ff-only` and leave an old 2.0 tree.
+  # If the cached source lacks the 2.1.0 Model API, back it up and reclone.
+  if ! git -C "$LSFG_DIR" pull --ff-only >/dev/null 2>&1; then
+    if grep -q "enum class .*Model" \
+        "$SRC/lsfg-vk-pipeline/include/lsfg-vk/lsfgvk.hpp" 2>/dev/null; then
+      echo "WARNING: could not update lsfg-vk in $LSFG_DIR (local changes?),"
+      echo "         but the cached copy is already 2.1.0+; continuing."
+    else
+      BACKUP="${LSFG_DIR}.dirty-$(date +%Y%m%d-%H%M%S)"
+      echo "Cached lsfg-vk is stale/dirty; backing it up to $BACKUP"
+      mv "$LSFG_DIR" "$BACKUP"
+      echo "Cloning fresh lsfg-vk (CC-BY-NC-ND-4.0) into $LSFG_DIR"
+      git clone --depth 1 https://git.lsfg-vk.dev/lsfg-vk.git "$LSFG_DIR"
+      SRC="$LSFG_DIR"
+    fi
   fi
 else
   mkdir -p "$CACHE"
