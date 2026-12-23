@@ -18,15 +18,16 @@ A thin bridge plus a clean desktop GUI. The GUI and orchestration are TypeScript
 - your lsfg-vk source tree (build-time only)
 - FFmpeg with VA-API support
 
-## Windows beta (1.4.0)
+## Windows
 
-A Windows build is available as a **beta** release asset: `lsfg-vfi-1.4.0-windows-x86_64.zip`.
+A Windows build is available as a release asset: `lsfg-vfi-cpui-windows-x86_64.zip`.
 
 You need:
 
 - Windows 10 or 11 with a Vulkan 1.2+ GPU (1.2 not tested; 1.4 recommended; tested on Intel UHD 620 with a 1.3 driver). Update your Intel/AMD/NVIDIA GPU driver if Vulkan probes fail.
-- The WebView2 runtime (already present on most Windows 10 and 11 installs)
 - `ffmpeg.exe` and `ffprobe.exe` in your PATH
+
+No WebView2 runtime is needed: the GUI is native CPUI and renders on the CPU.
 
 To install FFmpeg if it is missing:
 
@@ -34,9 +35,9 @@ To install FFmpeg if it is missing:
 winget install --id Gyan.FFmpeg -e
 ```
 
-Then reopen your terminal so PATH updates. The `install.exe` release asset also installs FFmpeg and WebView2 for you.
+Then reopen your terminal so PATH updates. The `install.exe` release asset also installs FFmpeg for you.
 
-Unzip the release zip anywhere, keep `lsfg-vfi.exe`, `bridge.exe` and `WebView2Loader.dll` together, and run `lsfg-vfi.exe`.
+Unzip the release zip anywhere, keep `lsfg-vfi-cpui.exe` and `bridge.exe` together, and run `lsfg-vfi-cpui.exe`.
 
 Point the DLL field at your own **Lossless.dll** (from Lossless Scaling). The Windows bridge uses the lsfg-vk Windows fork's single-device Vulkan path and reads shaders from `Lossless.dll`; `lsfg-vk.dll` is not used on Windows.
 
