@@ -300,13 +300,13 @@ info "Installing JS dependencies"
 "$BUN_BIN" install
 
 info "Building bridge"
-# lsfg-vk 2.1.0's LSFG 4.0 signature exceeds GCC's constexpr limit; Clang
-# handles it with a larger steps budget.
+# lsfg-vk 2.1.0's LSFG 4.0 signature exceeds the default constexpr limits.
+# Clang is faster; GCC needs a much larger ops limit (~2 min).
 if have clang++; then
   make LSFG_SRC="$SRC" CXX=clang++ \
     CXXFLAGS="-std=c++20 -O2 -fconstexpr-steps=200000000"
 else
-  make LSFG_SRC="$SRC"
+  make LSFG_SRC="$SRC" CXXFLAGS="-std=c++20 -O2 -fconstexpr-ops-limit=4000000000"
 fi
 
 info "Building AppImage"
