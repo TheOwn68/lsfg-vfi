@@ -43,7 +43,7 @@ if [ -z "$LSFG_VFI_VERSION" ] && command -v git >/dev/null 2>&1; then
 fi
 if [ -z "$LSFG_VFI_VERSION" ]; then
   echo "ERROR: could not determine the latest lsfg-vfi release." >&2
-  echo "Set it explicitly and rerun, e.g.: LSFG_VFI_VERSION=v1.5.0 $0" >&2
+  echo "Set it explicitly and rerun, e.g.: LSFG_VFI_VERSION=v$(date +%Y) $0" >&2
   exit 1
 fi
 echo "Source version: $LSFG_VFI_VERSION"
@@ -247,7 +247,11 @@ if [ -n "${LSFG_SRC:-}" ] && [ -d "$LSFG_SRC/lsfg-vk-pipeline" ]; then
   SRC="$LSFG_SRC"
 elif [ -d "$LSFG_DIR/lsfg-vk-pipeline" ]; then
   SRC="$LSFG_DIR"
-  git -C "$LSFG_DIR" pull --ff-only 2>/dev/null || true
+  # Do not hide failures: a dirty tree makes pull abort and leaves old sources.
+  if ! git -C "$LSFG_DIR" pull --ff-only; then
+    echo "WARNING: could not update lsfg-vk in $LSFG_DIR (local changes?)." >&2
+    echo "         Use a clean checkout: LSFG_SRC=/path/to/lsfg-vk-2.1.0 $0" >&2
+  fi
 else
   mkdir -p "$CACHE"
   echo "Cloning lsfg-vk (CC-BY-NC-ND-4.0) into $LSFG_DIR"
@@ -259,6 +263,14 @@ fi
 # containing lsfg-vk-pipeline/, so locate it if needed.
 if [ ! -d "$SRC/lsfg-vk-pipeline" ] && [ -d "$SRC/src/lsfg-vk-pipeline" ]; then
   SRC="$SRC/src"
+fi
+# The bridge uses the LSFG 4.0 model API from lsfg-vk 2.1.0+. Catch an old or
+# half-updated tree here instead of failing later inside the C++ compile.
+if ! grep -q "Model" "$SRC/lsfg-vk-pipeline/include/lsfg-vk/lsfgvk.hpp" 2>/dev/null; then
+  echo "ERROR: lsfg-vk source at $SRC is older than 2.1.0 (no LSFG Model API)." >&2
+  echo "       Update it: git -C \"$SRC\" pull --ff-only" >&2
+  echo "       or point at a clean checkout: LSFG_SRC=/path/to/lsfg-vk $0" >&2
+  exit 1
 fi
 ok "source: $SRC"
 
@@ -338,6 +350,7 @@ chmod +x "$APP"
 # --- install locally ------------------------------------------------------
 mkdir -p "$HOME/.local/bin"
 cp "$APP" "$HOME/.local/bin/lsfg-vfi.AppImage"
+chmod +x "$HOME/.local/bin/lsfg-vfi.AppImage"
 mkdir -p "$HOME/.local/share/applications"
 # Install the app icon so the desktop entry can display it.
 ICON_SRC="$ROOT/src-tauri/icons/icon.png"
