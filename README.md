@@ -89,7 +89,7 @@ A native Rust GUI port lives in [`cpui/`](cpui/README.md), built on
 [CPUI](https://github.com/DEEIX-AI/cpui) instead of Tauri/WebView. It renders on the
 CPU, so it needs no WebView runtime.
 
-- Linux: `lsfg-vfi-cpui-1.4.0-x86_64.AppImage` release asset (tested on Intel UHD 620 with VA-API).
+- Linux: run the `install.sh` release asset to build and install locally (tested on Intel UHD 620 with VA-API). No prebuilt Linux binary is distributed, since the Linux bridge links the CC-BY-NC-ND lsfg-vk pipeline.
 - Windows: `lsfg-vfi-cpui-windows-x86_64.zip` release asset (tested on Windows 10, software x264).
 - The Model selector offers LSFG **3.1** (default) and **4.0**. 4.0 needs lsfg-vk 2.1.0+
   and LSFG 4 shaders in the DLL, has no performance mode, and is disabled on Windows.
