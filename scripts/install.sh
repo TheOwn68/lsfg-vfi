@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# One-command installer for lsfg-vfi.
+# One-command installer for lsfg-vfi (native CPUI GUI).
 #
 #   ./scripts/install.sh          install everything and build the AppImage
 #   ./scripts/install.sh --check  preflight only, no changes
 #
-# Nothing from lsfg-vk is bundled. This script clones lsfg-vk into a local
-# cache, builds the bridge against it, and produces an AppImage on YOUR
-# machine from YOUR DLL. No third-party binary is ever uploaded.
+# Nothing from lsfg-vk or any proprietary DLL is bundled. This script fetches
+# the lsfg-vfi source and lsfg-vk 2.1.0+, builds the Linux bridge and the
+# CPUI Rust GUI, and produces an AppImage on YOUR machine. CPUI renders on
+# the CPU, so no WebView2/WebKit runtime is needed.
 
 set -euo pipefail
 
@@ -48,7 +49,7 @@ if [ -z "$LSFG_VFI_VERSION" ]; then
 fi
 echo "Source version: $LSFG_VFI_VERSION"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BUN="$HOME/.bun/bin/bun"
+VERSION="${LSFG_VFI_VERSION#v}"
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
@@ -137,17 +138,10 @@ check_deps() {
   local -a missing=()
   info "Preflight check ($DISTRO)"
 
-  for tool in g++ pkg-config ffmpeg ffprobe git; do
+  for tool in g++ pkg-config ffmpeg ffprobe git cargo; do
     if have "$tool"; then ok "$tool"; else miss "$tool"; missing+=("$tool"); fi
   done
-  if have "$BUN" || have bun; then ok "bun"; else miss "bun"; missing+=("bun"); fi
-  if have cargo; then ok "cargo"; else miss "cargo"; missing+=("cargo"); fi
-
-  if pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
-    ok "webkit2gtk-4.1 $(pkg-config --modversion webkit2gtk-4.1)"
-  else
-    miss "webkit2gtk-4.1"; missing+=("webkit2gtk-4.1")
-  fi
+  if have clang++; then ok "clang++ (fast bridge build)"; else echo "  note clang++ not found; g++ will be used (about 2 minutes)"; fi
   local vk_libs
   vk_libs="$(ldconfig -p 2>/dev/null || true)"
   if grep -q 'libvulkan\.so' <<<"$vk_libs"; then
@@ -169,10 +163,9 @@ check_deps() {
   local -a sys_pkgs=()
   case "$DISTRO" in
     arch|manjaro|endeavouros)
-      # bun/cargo are installed via their own installers below.
+      # cargo is installed via rustup below.
       for p in "${missing[@]}"; do
         case "$p" in
-          webkit2gtk-4.1) sys_pkgs+=(webkit2gtk-4.1) ;;
           vulkan-loader)  sys_pkgs+=(vulkan-loader vulkan-headers) ;;
           g++|pkg-config|ffmpeg|ffprobe|git) : ;; # mapped below
           *) sys_pkgs+=("$p") ;;
@@ -187,7 +180,6 @@ check_deps() {
     debian|ubuntu|linuxmint|pop)
       for p in "${missing[@]}"; do
         case "$p" in
-          webkit2gtk-4.1) sys_pkgs+=(libwebkit2gtk-4.1-dev) ;;
           vulkan-loader)  sys_pkgs+=(libvulkan-dev) ;;
           g++)            sys_pkgs+=(g++) ;;
           pkg-config)     sys_pkgs+=(pkg-config) ;;
@@ -199,7 +191,6 @@ check_deps() {
     fedora|rhel|centos)
       for p in "${missing[@]}"; do
         case "$p" in
-          webkit2gtk-4.1) sys_pkgs+=(webkit2gtk4.1-devel) ;;
           vulkan-loader)  sys_pkgs+=(vulkan-loader-devel vulkan-headers) ;;
           g++)            sys_pkgs+=(gcc-c++) ;;
           pkg-config)     sys_pkgs+=(pkgconf-pkg-config) ;;
@@ -219,11 +210,6 @@ check_deps() {
     install_pkgs "${uniq[@]}"
   fi
 
-  if ! have "$BUN" && ! have bun; then
-    info "Installing bun to $BUN"
-    mkdir -p "$(dirname "$BUN")"
-    curl -fsSL https://bun.sh/install | BUN_INSTALL="$HOME/.bun" bash
-  fi
   if ! have cargo; then
     info "Installing rustup"
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
@@ -319,11 +305,8 @@ else
   ok "DLL: $DLL"
 fi
 
-# --- JS deps + build ------------------------------------------------------
+# --- native CPUI build ----------------------------------------------------
 cd "$ROOT"
-info "Installing JS dependencies"
-"$BUN_BIN" install
-
 info "Building bridge"
 # lsfg-vk 2.1.0's LSFG 4.0 signature exceeds the default constexpr limits.
 # Clang is faster; GCC needs a much larger ops limit (~2 min).
@@ -334,14 +317,49 @@ else
   make LSFG_SRC="$SRC" CXXFLAGS="-std=c++20 -O2 -fconstexpr-ops-limit=4000000000"
 fi
 
-info "Building AppImage"
-mkdir -p src-tauri/binaries dist
-cp build/bridge src-tauri/binaries/bridge
-cp src/index.html dist/index.html
-./node_modules/.bin/tauri build
+info "Building CPUI GUI"
+(cd "$ROOT/cpui" && cargo build --release)
 
-APP="$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -1)"
-if [ -z "$APP" ]; then
+info "Packaging AppImage"
+TOOL_DIR="$CACHE/tools"
+mkdir -p "$TOOL_DIR"
+TOOL="$TOOL_DIR/appimagetool-x86_64.AppImage"
+if [ ! -x "$TOOL" ]; then
+  info "Downloading appimagetool to $TOOL"
+  curl -fsSL --retry 3 \
+    -o "$TOOL" \
+    https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+  chmod +x "$TOOL"
+fi
+
+APPDIR="$ROOT/dist-appimage/AppDir"
+rm -rf "$APPDIR"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications"
+cp "$ROOT/cpui/target/release/lsfg-vfi-cpui" "$APPDIR/usr/bin/lsfg-vfi-cpui"
+cp "$ROOT/build/bridge" "$APPDIR/usr/bin/bridge"
+chmod +x "$APPDIR/usr/bin/lsfg-vfi-cpui" "$APPDIR/usr/bin/bridge"
+ICONS="$ROOT/src-tauri/icons"
+for sz in 32 128 256 512; do
+  case "$sz" in
+    32)  src_icon="$ICONS/32x32.png" ;;
+    128) src_icon="$ICONS/128x128.png" ;;
+    256) src_icon="$ICONS/128x128@2x.png" ;;
+    512) src_icon="$ICONS/icon.png" ;;
+  esac
+  [ -f "$src_icon" ] || continue
+  mkdir -p "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps"
+  cp "$src_icon" "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps/lsfg-vfi.png"
+done
+[ -f "$ICONS/icon.png" ] && cp "$ICONS/icon.png" "$APPDIR/lsfg-vfi.png"
+printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"\n' > "$APPDIR/AppRun"
+chmod +x "$APPDIR/AppRun"
+printf '[Desktop Entry]\nType=Application\nName=lsfg-vfi\nGenericName=Video frame interpolation\nComment=Fast video frame interpolation using lsfg-vk\nExec=lsfg-vfi-cpui\nIcon=lsfg-vfi\nTerminal=false\nCategories=Video;Graphics;\n' \
+  > "$APPDIR/lsfg-vfi.desktop"
+cp "$APPDIR/lsfg-vfi.desktop" "$APPDIR/usr/share/applications/lsfg-vfi.desktop"
+mkdir -p "$ROOT/dist-appimage"
+APP="$ROOT/dist-appimage/lsfg-vfi-cpui-${VERSION}-x86_64.AppImage"
+APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "$APPDIR" "$APP"
+if [ ! -f "$APP" ]; then
   echo "AppImage was not produced." >&2
   exit 1
 fi
@@ -352,12 +370,19 @@ mkdir -p "$HOME/.local/bin"
 cp "$APP" "$HOME/.local/bin/lsfg-vfi.AppImage"
 chmod +x "$HOME/.local/bin/lsfg-vfi.AppImage"
 mkdir -p "$HOME/.local/share/applications"
-# Install the app icon so the desktop entry can display it.
-ICON_SRC="$ROOT/src-tauri/icons/icon.png"
-if [ -f "$ICON_SRC" ]; then
-  mkdir -p "$HOME/.local/share/icons/hicolor/512x512/apps"
-  cp "$ICON_SRC" "$HOME/.local/share/icons/hicolor/512x512/apps/lsfg-vfi.png"
-fi
+# Install the app icons into the user's theme so the desktop entry displays.
+for sz in 32 128 256 512; do
+  case "$sz" in
+    32)  src_icon="$ICONS/32x32.png" ;;
+    128) src_icon="$ICONS/128x128.png" ;;
+    256) src_icon="$ICONS/128x128@2x.png" ;;
+    512) src_icon="$ICONS/icon.png" ;;
+  esac
+  [ -f "$src_icon" ] || continue
+  mkdir -p "$HOME/.local/share/icons/hicolor/${sz}x${sz}/apps"
+  cp "$src_icon" "$HOME/.local/share/icons/hicolor/${sz}x${sz}/apps/lsfg-vfi.png"
+done
+gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 cat > "$HOME/.local/share/applications/lsfg-vfi.desktop" <<DESKTOP
 [Desktop Entry]
 Name=lsfg-vfi
