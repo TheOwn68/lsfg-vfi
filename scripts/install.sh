@@ -300,7 +300,14 @@ info "Installing JS dependencies"
 "$BUN_BIN" install
 
 info "Building bridge"
-make LSFG_SRC="$SRC"
+# lsfg-vk 2.1.0's LSFG 4.0 signature exceeds GCC's constexpr limit; Clang
+# handles it with a larger steps budget.
+if have clang++; then
+  make LSFG_SRC="$SRC" CXX=clang++ \
+    CXXFLAGS="-std=c++20 -O2 -fconstexpr-steps=200000000"
+else
+  make LSFG_SRC="$SRC"
+fi
 
 info "Building AppImage"
 mkdir -p src-tauri/binaries dist
