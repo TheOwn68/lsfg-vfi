@@ -362,7 +362,7 @@ cat > "$HOME/.local/share/applications/lsfg-vfi.desktop" <<DESKTOP
 [Desktop Entry]
 Name=lsfg-vfi
 Comment=Fast video frame interpolation
-Exec=$ROOT/run-app.sh
+Exec=$HOME/.local/bin/lsfg-vfi.AppImage --appimage-extract-and-run
 Icon=lsfg-vfi
 Type=Application
 Terminal=false
@@ -374,6 +374,6 @@ echo
 info "Done"
 echo "  AppImage : $HOME/.local/bin/lsfg-vfi.AppImage"
 echo "  App menu : lsfg-vfi"
-echo "  Launch   : $ROOT/run-app.sh"
+echo "  Launch   : $HOME/.local/bin/lsfg-vfi.AppImage"
 echo
 echo "If the DLL was not found, paste its path into the DLL field in the app."
