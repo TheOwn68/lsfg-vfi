@@ -21,6 +21,13 @@ pub struct Settings {
     /// LSFG model: "3.1" (default) or "4.0".
     #[serde(default = "default_model")]
     pub model: String,
+    /// LSFG 4.0 color settings. Defaults match lsfg-vk's 8-bit sRGB path.
+    #[serde(default = "default_bit_depth")]
+    pub bit_depth: String,
+    #[serde(default = "default_color_space")]
+    pub color_space: String,
+    #[serde(default = "default_transfer_function")]
+    pub transfer_function: String,
     pub flow: f32,
     pub interpolate: bool,
     pub upscale: bool,
@@ -38,10 +45,25 @@ pub struct Settings {
     pub preview: bool,
     pub gpu_override: bool,
     pub remember_input: bool,
+    /// Print computer/video/run specs at the start of every run's log.
+    #[serde(default)]
+    pub advanced_log: bool,
 }
 
 fn default_model() -> String {
     "3.1".to_string()
+}
+
+fn default_bit_depth() -> String {
+    "8".to_string()
+}
+
+fn default_color_space() -> String {
+    "srgb".to_string()
+}
+
+fn default_transfer_function() -> String {
+    "srgb".to_string()
 }
 
 impl Default for Settings {
@@ -63,6 +85,9 @@ impl Default for Settings {
             upscale_to: "0".to_string(),
             tier: "balanced".to_string(),
             model: default_model(),
+            bit_depth: default_bit_depth(),
+            color_space: default_color_space(),
+            transfer_function: default_transfer_function(),
             flow: 0.5,
             interpolate: true,
             upscale: false,
@@ -80,6 +105,7 @@ impl Default for Settings {
             preview: false,
             gpu_override: false,
             remember_input: false,
+            advanced_log: false,
         }
     }
 }

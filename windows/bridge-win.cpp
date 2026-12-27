@@ -85,6 +85,15 @@ Options parseArgs(int argc, char** argv) {
                              "backend only supports 3.1; using 3.1\n";
             }
         }
+        else if (arg == "--bit-depth") {
+            const std::string depth{value("--bit-depth")};
+            if (depth != "8")
+                std::cerr << "[bridge] --bit-depth " << depth
+                          << " needs LSFG 4.0; the Windows backend "
+                             "only supports 8-bit 3.1, ignoring\n";
+        }
+        else if (arg == "--color-space") { (void)value("--color-space"); }
+        else if (arg == "--transfer-function") { (void)value("--transfer-function"); }
         else if (arg == "--performance") opts.perf = true;
         else if (arg == "--no-performance") opts.perf = false;
         else if (arg == "--fp16") opts.fp16 = true;

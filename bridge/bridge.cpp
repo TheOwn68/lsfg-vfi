@@ -79,6 +79,9 @@ struct Options {
     float flow = 0.5F;
     uint32_t multiplier = 2;
     std::string model = "3.1";
+    std::string bitDepth = "8";
+    std::string colorSpace = "srgb";
+    std::string transferFunction = "srgb";
     bool performance = true;
     bool fp16 = false;
     bool sceneDetect = false;
@@ -86,6 +89,48 @@ struct Options {
 
 [[noreturn]] void fail(const std::string& message) {
     throw std::runtime_error(message);
+}
+
+struct ColorFormat {
+    lsfgvk::BitDepth depth;
+    vk::Format format;
+    size_t bytesPerPixel;
+};
+
+ColorFormat parseBitDepth(const std::string& value) {
+    if (value == "8") {
+        return {lsfgvk::BitDepth::R8G8B8A8, vk::Format::eR8G8B8A8Unorm, 4};
+    }
+    if (value == "10") {
+        // A2B10G10R10 is a packed 32-bit pixel: still 4 bytes per pixel.
+        return {lsfgvk::BitDepth::A2B10G10R10,
+                vk::Format::eA2B10G10R10UnormPack32, 4};
+    }
+    if (value == "16") {
+        // R16G16B16A16 SFLOAT: 8 bytes per pixel.
+        return {lsfgvk::BitDepth::R16G16B16A16,
+                vk::Format::eR16G16B16A16Sfloat, 8};
+    }
+    fail("--bit-depth must be 8, 10 or 16 (got '" + value + "')");
+}
+
+lsfgvk::ColorSpace parseColorSpace(const std::string& value) {
+    if (value == "srgb") return lsfgvk::ColorSpace::SRGB;
+    if (value == "hdr10") return lsfgvk::ColorSpace::HDR10;
+    if (value == "scrgb") return lsfgvk::ColorSpace::SCRGB;
+    if (value == "dcip3") return lsfgvk::ColorSpace::DCIP3;
+    fail("--color-space must be srgb, hdr10, scrgb or dcip3 (got '" + value + "')");
+}
+
+lsfgvk::TransferFunction parseTransferFunction(const std::string& value) {
+    if (value == "srgb") return lsfgvk::TransferFunction::SRGB;
+    if (value == "linear") return lsfgvk::TransferFunction::LINEAR;
+    if (value == "hdr10-pq") return lsfgvk::TransferFunction::HDR10_PQ;
+    if (value == "hdr10-hlg") return lsfgvk::TransferFunction::HDR10_HLG;
+    if (value == "scrgbnl") return lsfgvk::TransferFunction::SCRGBNL;
+    if (value == "dcip3") return lsfgvk::TransferFunction::DCIP3;
+    fail("--transfer-function must be srgb, linear, hdr10-pq, hdr10-hlg, "
+         "scrgbnl or dcip3 (got '" + value + "')");
 }
 
 // Sparse luminance sample used for cheap scene-cut detection in the bridge.
@@ -120,6 +165,9 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--flow") opts.flow = std::stof(needsValue("--flow"));
         else if (arg == "--multiplier") opts.multiplier = static_cast<uint32_t>(std::stoul(needsValue("--multiplier")));
         else if (arg == "--model") opts.model = needsValue("--model");
+        else if (arg == "--bit-depth") opts.bitDepth = needsValue("--bit-depth");
+        else if (arg == "--color-space") opts.colorSpace = needsValue("--color-space");
+        else if (arg == "--transfer-function") opts.transferFunction = needsValue("--transfer-function");
         else if (arg == "--performance") opts.performance = true;
         else if (arg == "--no-performance") opts.performance = false;
         else if (arg == "--fp16") opts.fp16 = true;
@@ -131,6 +179,10 @@ Options parseArgs(int argc, char** argv) {
                       << "  --flow FLOAT         Flow scale 0.25-1.0 (default 0.5)\n"
                       << "  --multiplier INT     Output frames per input (default 2)\n"
                       << "  --model VERSION      LSFG model: 3.1 (default) or 4.0\n"
+                      << "  --bit-depth N        8 (default), 10 or 16 (LSFG 4.0 color)\n"
+                      << "  --color-space NAME   srgb (default), hdr10, scrgb or dcip3\n"
+                      << "  --transfer-function NAME  srgb (default), linear, hdr10-pq,\n"
+                      << "                       hdr10-hlg, scrgbnl or dcip3\n"
                       << "  --performance        Performance mode (default on; not available in 4.0)\n"
                       << "  --no-performance     Disable performance mode\n"
                       << "  --fp16 / --no-fp16   FP16 shaders (default off)\n"
@@ -251,13 +303,19 @@ std::pair<vk::UniqueImage, vk::UniqueDeviceMemory> importImage(
     uint32_t height,
     vk::Format format,
     uint32_t layers,
+    vk::ImageUsageFlags usage,
     // lsfg-vk 2.0 removed the ShareHandle alias; FileDescriptors now stores
     // raw int FDs. decltype keeps this compatible with both APIs.
     decltype(lsfgvk::FileDescriptors::sourceFd) fd
 ) {
+    // Usage must match the flags lsfg-vk created its external images
+    // with (storage|sampled|transfer), otherwise the memory
+    // requirements — reported size/type bits — can differ from the
+    // exported allocation, and the FD import allocation fails (this
+    // bit us on the R16-SFLOAT format).
     auto image{vkhelper::createImage(
         dld, device, {width, height}, format, layers,
-        vk::ImageUsageFlagBits::eHostTransfer, true
+        usage, true
     )};
     const auto requirements{device.getImageMemoryRequirements(*image, dld)};
 
@@ -693,8 +751,24 @@ int main(int argc, char** argv) {
         auto physdev{vkhelper::findPhysicalDevice(dld, *vkInstance, opts.gpu)};
         auto device{createDevice(dld, physdev)};
         std::cerr << "[bridge] createDevice returned\n";
+        // Validate the color options up front so a typo fails before any
+        // Vulkan work, regardless of which model ends up being used.
+        const ColorFormat requestedColor{parseBitDepth(opts.bitDepth)};
+        const lsfgvk::ColorSpace requestedColorSpace{parseColorSpace(opts.colorSpace)};
+        const lsfgvk::TransferFunction requestedTransfer{
+            parseTransferFunction(opts.transferFunction)};
         const vk::DeviceSize stagingBytes{
-            static_cast<vk::DeviceSize>(opts.width) * opts.height * 4 * 2};
+            static_cast<vk::DeviceSize>(opts.width) * opts.height *
+            requestedColor.bytesPerPixel * 2};
+        // Host image copy on the imported R16-SFLOAT image crashes the
+        // Intel driver (the image must carry lsfg-vk's exact usage for
+        // the FD import to match its allocation). The staging-buffer
+        // transfer path works for every format, so use it for 16-bit.
+        if (requestedColor.depth == lsfgvk::BitDepth::R16G16B16A16 &&
+            gHostImageCopy) {
+            std::cerr << "[bridge] 16-bit: using staging-buffer copy\n";
+            gHostImageCopy = false;
+        }
         std::optional<CopyCtx> copy;
         if (!gHostImageCopy) copy.emplace(makeCopyCtx(dld, *device, physdev, stagingBytes));
 
@@ -719,19 +793,59 @@ int main(int argc, char** argv) {
                              "LSFG 4 shaders; using 3.1\n";
             }
         }
+        // Bit depth / color space / transfer function only have an HDR
+        // variant in the LSFG 4.0 signature; on 3.1 the external images
+        // stay RGBA8. If 4.0 was requested but unavailable (fallback to
+        // 3.1 above), likewise stay on the 8-bit sRGB path.
+        const bool useColor{model == lsfgvk::Model::LSFG4_0};
+        if (!useColor && opts.bitDepth != "8") {
+            std::cerr << "[bridge] --bit-depth " << opts.bitDepth
+                      << " needs LSFG 4.0; using 8-bit instead\n";
+        }
+        const ColorFormat color{
+            useColor ? requestedColor
+                     : ColorFormat{lsfgvk::BitDepth::R8G8B8A8,
+                                   vk::Format::eR8G8B8A8Unorm, 4}};
+        const lsfgvk::ColorSpace colorSpace{
+            useColor ? requestedColorSpace : lsfgvk::ColorSpace::SRGB};
+        const lsfgvk::TransferFunction transferFunction{
+            useColor ? requestedTransfer : lsfgvk::TransferFunction::SRGB};
+        if (useColor) {
+            std::cerr << "[bridge] color: bit-depth=" << opts.bitDepth
+                      << " color-space=" << opts.colorSpace
+                      << " transfer=" << opts.transferFunction << "\n";
+        }
+
         lsfgvk::Context ctx{
             lsfgInstance, opts.width, opts.height, model,
-            opts.flow, performance
+            opts.flow, performance,
+            color.depth, colorSpace, transferFunction
         };
 
         const auto fds{ctx.exportFds()};
+        // 8/10-bit take the host-image-copy path, which needs
+        // eHostTransfer usage. For 16-bit that flag changes the memory
+        // requirements so the FD import no longer matches lsfg-vk's
+        // allocation; there we mirror lsfg-vk's exact usage and use
+        // the staging-buffer transfer path instead (see above).
+        const bool is16{color.depth == lsfgvk::BitDepth::R16G16B16A16};
         const auto [source, sourceMemory] = importImage(
             dld, *device, physdev, opts.width, opts.height,
-            vk::Format::eR8G8B8A8Unorm, 2, fds.sourceFd
+            color.format, 2,
+            is16 ? (vk::ImageUsageFlagBits::eStorage
+                        | vk::ImageUsageFlagBits::eSampled
+                        | vk::ImageUsageFlagBits::eTransferDst)
+                 : vk::ImageUsageFlagBits::eHostTransfer,
+            fds.sourceFd
         );
         const auto [destination, destinationMemory] = importImage(
             dld, *device, physdev, opts.width, opts.height,
-            vk::Format::eR8G8B8A8Unorm, 1, fds.destinationFd
+            color.format, 1,
+            is16 ? (vk::ImageUsageFlagBits::eStorage
+                        | vk::ImageUsageFlagBits::eSampled
+                        | vk::ImageUsageFlagBits::eTransferSrc)
+                 : vk::ImageUsageFlagBits::eHostTransfer,
+            fds.destinationFd
         );
         if (copy) {
             transitionToGeneral13(*copy, *device, dld, *source, 2);
@@ -747,7 +861,8 @@ int main(int argc, char** argv) {
         vkhelper::importSemaphoreFd(dld, *device, *semaphore, fds.syncFd);
         uint64_t timelineValue{1};
 
-        const size_t frameBytes{static_cast<size_t>(opts.width) * opts.height * 4};
+        const size_t frameBytes{
+            static_cast<size_t>(opts.width) * opts.height * color.bytesPerPixel};
         std::vector<uint8_t> input(frameBytes);
         std::vector<uint8_t> output(frameBytes);
         const uint32_t generated{opts.multiplier - 1};
@@ -837,6 +952,9 @@ int main(int argc, char** argv) {
             return readExact(STDIN_FILENO, input, frameBytes);
         };
 
+        if (opts.sceneDetect && color.depth != lsfgvk::BitDepth::R8G8B8A8) {
+            std::cerr << "[bridge] --scene-detect needs 8-bit frames; disabled\n";
+        }
         const size_t sampleCount{
             (static_cast<size_t>(opts.width) + 7) / 8 *
             ((static_cast<size_t>(opts.height) + 7) / 8)};
@@ -850,7 +968,10 @@ int main(int argc, char** argv) {
                 readMs += std::chrono::duration_cast<Ms>(Clock::now() - lastEnd).count();
 
             bool sceneCut{false};
-            if (opts.sceneDetect) {
+            // sampleLuma reads packed RGBA8; it does not apply to the
+            // 10-bit packed or 16-bit float layouts.
+            if (opts.sceneDetect &&
+                color.depth == lsfgvk::BitDepth::R8G8B8A8) {
                 sampleLuma(input, opts.width, opts.height, curSamples);
                 if (frameIndex > 0) {
                     uint64_t total{0};
@@ -947,6 +1068,11 @@ int main(int argc, char** argv) {
         if (opts.sceneDetect)
             std::cerr << "[bridge] scene cuts held: " << sceneCuts << "\n";
         return EXIT_SUCCESS;
+    } catch (const char* e) {
+        // lsfg-vk/vkhelper sometimes throw string literals, which would
+        // otherwise escape main and abort the process.
+        std::cerr << "[bridge] Error: " << e << "\n";
+        return EXIT_FAILURE;
     } catch (const std::exception& e) {
         std::cerr << "[bridge] Error: " << e.what() << "\n";
         const std::string message{e.what()};
@@ -956,6 +1082,9 @@ int main(int argc, char** argv) {
                       << "[bridge] Install the latest Lossless Scaling from Steam\n"
                       << "[bridge] and point --dll at its lsfg-vk.dll.\n";
         }
+        return EXIT_FAILURE;
+    } catch (...) {
+        std::cerr << "[bridge] Error: unknown exception\n";
         return EXIT_FAILURE;
     }
 }

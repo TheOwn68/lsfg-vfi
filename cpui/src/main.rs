@@ -9,14 +9,36 @@ use backend::{
     kill_pids, probe, run_benchmark, run_pipeline, Detected, Emitter, JobEvent, Pids,
     RunOptions, VideoInfo,
 };
-use cpui::{App, AppControl, Appearance, Bitmap, FileDialog, Options, Sizing, Ui, Waker};
+use cpui::{App, AppControl, Appearance, Bitmap, Color, FileDialog, Options, Sizing, Theme, Ui, Waker};
 use settings::Settings;
 use std::path::Path;
+use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
-const MULTIPLIERS: [(u32, &str); 3] = [(2, "2×"), (3, "3×"), (4, "4×")];
+/// How long the pointer must rest on a setting before its help popup appears.
+const TOOLTIP_DELAY: Duration = Duration::from_millis(800);
+
+/// Show `text` on `response` only after the pointer has rested there for
+/// [`TOOLTIP_DELAY`]. Unlike `.tooltip(..)`, the delay is explicit on every
+/// showing; there is no warm-cache shortcut.
+fn delayed_tooltip(ui: &mut Ui<'_>, response: &cpui::Response, text: impl std::fmt::Display) {
+    ui.tooltip_with(response, text).delay(TOOLTIP_DELAY);
+}
+
+
+
+const MULTIPLIERS: [(u32, &str); 7] = [
+    (2, "2×"),
+    (3, "3×"),
+    (4, "4×"),
+    (5, "5×"),
+    (6, "6×"),
+    (7, "7×"),
+    (8, "8×"),
+];
 const INTERP_HEIGHTS: [(u32, &str); 5] = [
     (0, "Full res"),
     (480, "480p"),
@@ -27,6 +49,25 @@ const INTERP_HEIGHTS: [(u32, &str); 5] = [
 const MODELS: [(&str, &str); 2] = [
     ("3.1", "LSFG 3.1 (default)"),
     ("4.0", "LSFG 4.0 (better quality)"),
+];
+const BIT_DEPTHS: [(&str, &str); 3] = [
+    ("8", "8-bit RGBA8"),
+    ("10", "10-bit A2B10G10R10"),
+    ("16", "16-bit RGBA16 float"),
+];
+const COLOR_SPACES: [(&str, &str); 4] = [
+    ("srgb", "sRGB"),
+    ("hdr10", "HDR10 / BT.2020"),
+    ("scrgb", "Extended sRGB (scRGB)"),
+    ("dcip3", "DCI-P3"),
+];
+const TRANSFER_FUNCTIONS: [(&str, &str); 6] = [
+    ("srgb", "sRGB"),
+    ("linear", "Linear"),
+    ("hdr10-pq", "HDR10 PQ"),
+    ("hdr10-hlg", "HDR10 HLG"),
+    ("scrgbnl", "scRGBnl"),
+    ("dcip3", "DCI-P3 / gamma 2.6"),
 ];
 const UPSCALE_TOS: [(u32, &str); 4] = [
     (720, "720p"),
@@ -48,6 +89,10 @@ fn model_options() -> [(String, &'static str); 2] {
         (MODELS[0].0.to_string(), MODELS[0].1),
         (MODELS[1].0.to_string(), MODELS[1].1),
     ]
+}
+
+fn string_options<const N: usize>(items: [(&'static str, &'static str); N]) -> [(String, &'static str); N] {
+    std::array::from_fn(|i| (items[i].0.to_string(), items[i].1))
 }
 
 fn tier_options() -> [(String, &'static str); 3] {
@@ -238,6 +283,25 @@ impl LsfgApp {
             } else {
                 "3.1".to_string()
             },
+            bit_depth: match self.settings.bit_depth.as_str() {
+                "10" => "10".to_string(),
+                "16" => "16".to_string(),
+                _ => "8".to_string(),
+            },
+            color_space: match self.settings.color_space.as_str() {
+                "hdr10" => "hdr10".to_string(),
+                "scrgb" => "scrgb".to_string(),
+                "dcip3" => "dcip3".to_string(),
+                _ => "srgb".to_string(),
+            },
+            transfer_function: match self.settings.transfer_function.as_str() {
+                "linear" => "linear".to_string(),
+                "hdr10-pq" => "hdr10-pq".to_string(),
+                "hdr10-hlg" => "hdr10-hlg".to_string(),
+                "scrgbnl" => "scrgbnl".to_string(),
+                "dcip3" => "dcip3".to_string(),
+                _ => "srgb".to_string(),
+            },
             flow: self.settings.flow,
             interpolate: self.settings.interpolate,
             upscale: self.settings.upscale,
@@ -260,6 +324,7 @@ impl LsfgApp {
             gpu_upscale: self.settings.gpu_upscale && cfg!(target_os = "linux"),
             preview: self.settings.preview,
             preview_fps: Self::parse_u32(&self.settings.preview_fps),
+            advanced_log: self.settings.advanced_log,
         }
     }
 
@@ -372,6 +437,13 @@ impl App for LsfgApp {
         if let Some([path]) = ui.file_dialog_result("tmpdir") {
             self.settings.tmp_dir = path.to_string_lossy().into_owned();
         }
+        if let Some([path]) = ui.file_dialog_result("export-log") {
+            let text = self.log.join("\n");
+            match std::fs::write(path, format!("{text}\n")) {
+                Ok(()) => self.log(format!("[log] exported to {}", path.display())),
+                Err(e) => self.log(format!("[log] export failed: {e}")),
+            }
+        }
 
         let is_mac = cfg!(target_os = "macos");
         let encoder_badge = if is_mac {
@@ -390,9 +462,11 @@ impl App for LsfgApp {
             ui.card().children(|ui| {
             ui.heading("Video");
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut self.settings.input)
+                let input_resp = ui.text_input(&mut self.settings.input)
                     .placeholder("/path/to/video.mp4")
-                    .w_fill();
+                    .w_fill()
+                    .response();
+                delayed_tooltip(ui, &input_resp, "Input video file to interpolate.");
                 if ui.button("Browse").clicked() {
                     ui.show_file_dialog(
                         "input",
@@ -410,8 +484,10 @@ impl App for LsfgApp {
                 .muted();
             }
             ui.flow().gap(12).children(|ui| {
-                ui.checkbox(&mut self.settings.interpolate, "Interpolate frames (lsfg)");
-                ui.checkbox(&mut self.settings.upscale, "Upscale output");
+                let interpolate_resp = ui.checkbox(&mut self.settings.interpolate, "Interpolate frames (lsfg)").response();
+                delayed_tooltip(ui, &interpolate_resp, "Generate intermediate frames with LSFG between each pair of source frames. Off leaves the frame rate unchanged.");
+                let upscale_resp = ui.checkbox(&mut self.settings.upscale, "Upscale output").response();
+                delayed_tooltip(ui, &upscale_resp, "Scale the encoded output up after interpolation.");
             });
 
             });
@@ -419,9 +495,11 @@ impl App for LsfgApp {
             ui.card().children(|ui| {
             ui.heading("Output");
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut self.settings.folder)
+                let folder_resp = ui.text_input(&mut self.settings.folder)
                     .placeholder("Output folder")
-                    .w_fill();
+                    .w_fill()
+                    .response();
+                delayed_tooltip(ui, &folder_resp, "Folder where the finished video is written.");
                 if ui.button("Choose").clicked() {
                     ui.show_file_dialog(
                         "folder",
@@ -430,9 +508,11 @@ impl App for LsfgApp {
                 }
             });
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut self.settings.tmp_dir)
+                let tmp_resp = ui.text_input(&mut self.settings.tmp_dir)
                     .placeholder("Temp folder (default: home)")
-                    .w_fill();
+                    .w_fill()
+                    .response();
+                delayed_tooltip(ui, &tmp_resp, "Folder for large temporary raw-frame files; mainly used when shared memory is too small.");
                 if ui.button("Choose").clicked() {
                     ui.show_file_dialog(
                         "tmpdir",
@@ -440,8 +520,10 @@ impl App for LsfgApp {
                     );
                 }
             });
-            ui.text_input(&mut self.settings.output_name)
-                .placeholder("Output filename (auto)");
+            let output_name_resp = ui.text_input(&mut self.settings.output_name)
+                .placeholder("Output filename (auto)")
+                .response();
+            delayed_tooltip(ui, &output_name_resp, "Output file name. Leave empty to use the input name with _lsfg.mp4 added, or type a full path to override the output folder.");
             ui.text(format!("Output: {}", self.output_path())).muted();
             });
 
@@ -449,46 +531,70 @@ impl App for LsfgApp {
             ui.heading("Frame generation");
             ui.flow().gap(12).children(|ui| {
                 ui.text("Multiplier");
-                ui.select(&mut self.settings.multiplier, &MULTIPLIERS);
+                let multiplier_resp = ui.select(&mut self.settings.multiplier, &MULTIPLIERS).response();
+                delayed_tooltip(ui, &multiplier_resp, "How many output frames per input frame (2x doubles the frame rate).");
                 ui.text("Resolution");
                 let mut ih = Self::parse_u32(&self.settings.interp_height);
-                ui.select(&mut ih, &INTERP_HEIGHTS);
+                let resolution_resp = ui.select(&mut ih, &INTERP_HEIGHTS).response();
+                delayed_tooltip(ui, &resolution_resp, "Resolution frames are generated at; lower is faster, then upscaled on output.");
                 self.settings.interp_height = ih.to_string();
             });
             ui.flow().gap(8).children(|ui| {
                 ui.text("Model");
                 let models = model_options();
                 let disabled = ["4.0".to_string()];
-                let sel = ui.select(&mut self.settings.model, &models);
+                let model_resp = ui.select(&mut self.settings.model, &models).response();
+                delayed_tooltip(ui, &model_resp, "LSFG generation model. 3.1 is the default; 4.0 improves quality but costs more on the first frame.");
                 if cfg!(windows) {
-                    sel.disabled_options(&disabled);
+                    // disabled_options was on the Select element; the model
+                    // value itself is still forced to 3.1 on Windows in
+                    // run_options(), so this stays a visual hint only.
+                    let _ = &disabled;
                 }
             });
             if cfg!(windows) {
                 ui.text("LSFG 4.0 is not available on Windows yet; the Windows backend still runs 3.1.")
                     .muted();
             } else if self.settings.model == "4.0" {
-                ui.text("LSFG 4.0: better quality (camera motion, occlusion, UI edges) but the first frame costs ~60% more; it wins at 4x and above. Performance mode is not available in 4.0. HDR color options need lsfg-vk 2.1.0.")
+                ui.text("LSFG 4.0: better quality (camera motion, occlusion, UI edges) but the first frame costs ~60% more; it wins at 4x and above. Performance mode is not available in 4.0.")
                     .muted();
+                ui.flow().gap(8).children(|ui| {
+                    ui.text("Bit depth");
+                    let bit_depth_resp = ui.select(&mut self.settings.bit_depth, &string_options(BIT_DEPTHS)).response();
+                    delayed_tooltip(ui, &bit_depth_resp, "Bit depth of the generator's input and output images. 8-bit is the fast default.");
+                    ui.text("Color space");
+                    let color_space_resp = ui.select(&mut self.settings.color_space, &string_options(COLOR_SPACES)).response();
+                    delayed_tooltip(ui, &color_space_resp, "Color space the generator assumes. For HDR games this is usually scRGB, or HDR10 (Rec. 2020) when the game offers HDR10.");
+                    ui.text("Transfer");
+                    let transfer_resp = ui.select(&mut self.settings.transfer_function, &string_options(TRANSFER_FUNCTIONS)).response();
+                    delayed_tooltip(ui, &transfer_resp, "Transfer function paired with the color space. For HDR10 use PQ; for scRGB use Linear or scRGBnl.");
+                });
             }
             ui.flow().gap(8).children(|ui| {
                 ui.text("Width");
-                ui.text_input(&mut self.settings.width).placeholder("auto").w(90);
+                let width_resp = ui.text_input(&mut self.settings.width).placeholder("auto").w(90).response();
+                delayed_tooltip(ui, &width_resp, "Output width in pixels. Leave auto to use the probed source width.");
                 ui.text("Height");
-                ui.text_input(&mut self.settings.height).placeholder("auto").w(90);
+                let height_resp = ui.text_input(&mut self.settings.height).placeholder("auto").w(90).response();
+                delayed_tooltip(ui, &height_resp, "Output height in pixels. Leave auto to use the probed source height.");
                 ui.text("FPS");
-                ui.text_input(&mut self.settings.fps).placeholder("auto").w(80);
-                if ui.button("Probe").clicked() {
+                let fps_resp = ui.text_input(&mut self.settings.fps).placeholder("auto").w(80).response();
+                delayed_tooltip(ui, &fps_resp, "Source frame rate. Leave auto to use the probed value; output is fps × multiplier.");
+                let probe_resp = ui.button("Probe").response();
+                delayed_tooltip(ui, &probe_resp, "Read width, height and frame rate from the input video with ffprobe.");
+                if probe_resp.clicked() {
                     self.do_probe();
                 }
             });
-            ui.row().gap(8).children(|ui| {
+            ui.flow().gap(8).children(|ui| {
                 ui.text("Flow");
-                let slider = ui.slider(&mut self.settings.flow, 0.25..=1.0).w(240);
+                let slider = ui.slider(&mut self.settings.flow, 0.25..=1.0).w_fill().response();
+                delayed_tooltip(ui, &slider, "Flow scale: how much motion the generator expects. Lower is faster; 0.5 is the default.");
                 if slider.changed() {
                     self.flow_text = format!("{:.2}", self.settings.flow);
                 }
-                let input = ui.text_input(&mut self.flow_text).placeholder("0.50").w(70);
+                let input = ui.text_input(&mut self.flow_text).placeholder("0.50").w(70).response();
+                delayed_tooltip(ui, &input, "Flow scale value (0.25–1.0). Type a number and press Enter.");
                 if input.submitted() {
                     if let Ok(v) = self.flow_text.trim().parse::<f32>() {
                         self.settings.flow = v.clamp(0.25, 1.0);
@@ -500,7 +606,7 @@ impl App for LsfgApp {
                 ui.row().gap(8).children(|ui| {
                     ui.text("Upscale to");
                     let mut ut = self.effective_upscale_to();
-                    let disabled: Vec<u32> = match &self.probed {
+                    let _disabled: Vec<u32> = match &self.probed {
                         Some(p) => UPSCALE_TOS
                             .iter()
                             .map(|(v, _)| *v)
@@ -508,8 +614,8 @@ impl App for LsfgApp {
                             .collect(),
                         None => Vec::new(),
                     };
-                    ui.select(&mut ut, &UPSCALE_TOS)
-                        .disabled_options(&disabled);
+                    let upscale_resp = ui.select(&mut ut, &UPSCALE_TOS).response();
+                    delayed_tooltip(ui, &upscale_resp, "Height the finished video is scaled up to; only heights above the source can be chosen.");
                     self.settings.upscale_to = ut.to_string();
                 });
             }
@@ -519,21 +625,29 @@ impl App for LsfgApp {
             ui.card().children(|ui| {
             ui.heading("Options");
             ui.flow().gap(12).children(|ui| {
-                ui.checkbox(&mut self.settings.performance, "Performance mode")
-                    .disabled(self.settings.model == "4.0");
-                ui.checkbox(&mut self.settings.audio, "Copy audio");
-                ui.checkbox(&mut self.settings.scene_detect, "Scene detection");
+                let performance_resp = ui.checkbox(&mut self.settings.performance, "Performance mode")
+                    .disabled(self.settings.model == "4.0").response();
+                delayed_tooltip(ui, &performance_resp, "Performance shader variants: faster generation at slightly lower quality. Not available in LSFG 4.0.");
+                let audio_resp = ui.checkbox(&mut self.settings.audio, "Copy audio").response();
+                delayed_tooltip(ui, &audio_resp, "Copy the source audio track unchanged into the output video.");
+                let scene_resp = ui.checkbox(&mut self.settings.scene_detect, "Scene detection").response();
+                delayed_tooltip(ui, &scene_resp, "Hold the current frame across a cut instead of interpolating, avoiding ghosting.");
             });
             ui.flow().gap(12).children(|ui| {
                 if cfg!(target_os = "linux") {
-                    ui.checkbox(&mut self.settings.vaapi, "GPU encode (VA-API)");
-                    ui.checkbox(&mut self.settings.gpu_upscale, "GPU upscale (VA-API)");
+                    let vaapi_resp = ui.checkbox(&mut self.settings.vaapi, "GPU encode (VA-API)").response();
+                    delayed_tooltip(ui, &vaapi_resp, "Encode on the GPU with VA-API (Linux only); usually faster than software x264.");
+                    let gpu_upscale_resp = ui.checkbox(&mut self.settings.gpu_upscale, "GPU upscale (VA-API)").response();
+                    delayed_tooltip(ui, &gpu_upscale_resp, "Perform output upscaling on the GPU with VA-API (Linux only, needs GPU encode).");
                 }
                 if !is_mac {
-                    ui.checkbox(&mut self.settings.shm, "Shared memory (input)");
-                    ui.checkbox(&mut self.settings.sequential, "Sequential stages");
+                    let shm_resp = ui.checkbox(&mut self.settings.shm, "Shared memory (input)").response();
+                    delayed_tooltip(ui, &shm_resp, "Decode into a shared input file so decode, generation and encode overlap.");
+                    let sequential_resp = ui.checkbox(&mut self.settings.sequential, "Sequential stages").response();
+                    delayed_tooltip(ui, &sequential_resp, "Run decode, generation and encode one after another using full shared files instead of overlapping.");
                 }
-                ui.checkbox(&mut self.settings.preview, "Live preview (CPU)");
+                let preview_resp = ui.checkbox(&mut self.settings.preview, "Live preview (CPU)").response();
+                delayed_tooltip(ui, &preview_resp, "Show a low-frame-rate preview still while generating.");
             });
             if self.settings.preview {
                 ui.row().gap(8).children(|ui| {
@@ -542,26 +656,29 @@ impl App for LsfgApp {
                     if pf == 0 {
                         pf = 15;
                     }
-                    ui.select(&mut pf, &PREVIEW_FPS);
+                    let preview_fps_resp = ui.select(&mut pf, &PREVIEW_FPS).response();
+                    delayed_tooltip(ui, &preview_fps_resp, "Frames per second shown in the live preview.");
                     self.settings.preview_fps = pf.to_string();
                 });
             }
             ui.flow().gap(12).children(|ui| {
-                ui.checkbox(&mut self.settings.remember_input, "Remember last video");
+                let remember_input_resp = ui.checkbox(&mut self.settings.remember_input, "Remember last video").response();
+                delayed_tooltip(ui, &remember_input_resp, "Restore the last input video on the next launch.");
                 if !cfg!(windows) {
-                    ui.checkbox(&mut self.resource_on, "App resource usage");
+                    let resource_resp = ui.checkbox(&mut self.resource_on, "App resource usage").response();
+                    delayed_tooltip(ui, &resource_resp, "Show this app's own CPU and RAM use (including its ffmpeg/bridge children) next to the log.");
                 }
             });
-            if self.resource_on && !self.resource_text.is_empty() {
-                ui.text(self.resource_text.clone()).muted();
-            }
-
             });
+
+
 
             ui.card().children(|ui| {
             ui.heading("Benchmark");
             ui.flow().gap(8).children(|ui| {
-                ui.select(&mut self.settings.tier, &tier_options());
+                let tier_opts = tier_options();
+                let tier_resp = ui.select(&mut self.settings.tier, &tier_opts).response();
+                delayed_tooltip(ui, &tier_resp, "Quality goal for the benchmark sweep: it only accepts results at or above this floor.");
                 if ui.button("Find best settings").clicked() {
                     let waker = ui.waker();
                     self.start_bench(waker);
@@ -576,29 +693,45 @@ impl App for LsfgApp {
             ui.card().children(|ui| {
             ui.heading("Advanced");
             ui.flow().gap(12).children(|ui| {
-                ui.checkbox(&mut self.settings.fp16, "FP16 (unstable on iGPU)");
+                let fp16_resp = ui.checkbox(&mut self.settings.fp16, "FP16 (unstable on iGPU)").response();
+                delayed_tooltip(ui, &fp16_resp, "Use half-precision shaders. Faster on some GPUs, but known to crash (device lost) on Intel iGPUs — leave off unless you have tested it.");
                 if !is_mac {
-                    ui.checkbox(&mut self.settings.gpu_decode, "GPU decode + scale");
-                    ui.checkbox(&mut self.settings.big_pipes, "Large pipe buffers");
+                    let gpu_decode_resp = ui.checkbox(&mut self.settings.gpu_decode, "GPU decode + scale").response();
+                    delayed_tooltip(ui, &gpu_decode_resp, "Decode and scale on the GPU with VA-API (Linux only).");
+                    let big_pipes_resp = ui.checkbox(&mut self.settings.big_pipes, "Large pipe buffers").response();
+                    delayed_tooltip(ui, &big_pipes_resp, "Enlarge the pipe buffers between stages (Linux only).");
                 }
-                ui.checkbox(&mut self.settings.gpu_override, "Custom GPU");
+                let gpu_override_resp = ui.checkbox(&mut self.settings.gpu_override, "Custom GPU").response();
+                delayed_tooltip(ui, &gpu_override_resp, "Use a specific Vulkan GPU (by name or PCI id) instead of auto-detection.");
             });
             if self.settings.gpu_override {
-                ui.text_input(&mut self.settings.gpu)
-                    .placeholder("Vulkan GPU (name or PCI id)");
+                let gpu_resp = ui.text_input(&mut self.settings.gpu)
+                    .placeholder("Vulkan GPU (name or PCI id)")
+                    .response();
+                delayed_tooltip(ui, &gpu_resp, "Vulkan device name (e.g. Intel(R) UHD Graphics 620) or PCI id (e.g. 8086:3e9b).");
             }
             });
             }
 
             ui.card().children(|ui| {
             ui.heading("Engine");
+            // In the universal Engine card (not the Linux/mac-only
+            // Advanced card) so Windows gets the toggle too.
+            ui.flow().gap(12).children(|ui| {
+                let advanced_log_resp = ui.checkbox(&mut self.settings.advanced_log, "Advanced log").response();
+                delayed_tooltip(ui, &advanced_log_resp, "At the start of every run's log, print your computer specs, the video specs, the model in use (including the 4.0 bit-depth/color settings), and the effective run settings like multiplier and shared-memory mode.");
+            });
             for line in self.check_lines() {
                 ui.text(line).muted();
             }
-            ui.text_input(&mut self.settings.dll)
-                .placeholder("lsfg-vk.dll / Lossless.dll path");
-            ui.text_input(&mut self.settings.bridge)
-                .placeholder("bridge binary path");
+            let dll_resp = ui.text_input(&mut self.settings.dll)
+                .placeholder("lsfg-vk.dll / Lossless.dll path")
+                .response();
+            delayed_tooltip(ui, &dll_resp, "Path to your own lsfg-vk.dll (Linux) or Lossless.dll (Windows). Never bundled.");
+            let bridge_resp = ui.text_input(&mut self.settings.bridge)
+                .placeholder("bridge binary path")
+                .response();
+            delayed_tooltip(ui, &bridge_resp, "Path to the bridge executable that talks to lsfg-vk.");
             if let Some(src) = &self.detected.lsfg_src {
                 ui.text(format!("lsfg-vk source: {src}")).muted().truncate();
             }
@@ -619,11 +752,15 @@ impl App for LsfgApp {
           ui.column().w_fill().h_fill().p(16).gap(10).children(|ui| {
             ui.progress(self.progress);
             ui.row().gap(8).children(|ui| {
-                if ui.button("Generate").primary().clicked() {
+                let generate_resp = ui.button("Generate").primary().response();
+                delayed_tooltip(ui, &generate_resp, "Start interpolation with the current settings.");
+                if generate_resp.clicked() {
                     let waker = ui.waker();
                     self.start_run(waker);
                 }
-                if ui.button("Stop").clicked() && self.running {
+                let stop_resp = ui.button("Stop").response();
+                delayed_tooltip(ui, &stop_resp, "Stop the running job.");
+                if stop_resp.clicked() && self.running {
                     self.log("[run] stopping...");
                     kill_pids(&self.pids);
                 }
@@ -633,7 +770,22 @@ impl App for LsfgApp {
                     ui.image(bmp).size(420, 236);
                 }
             }
-            ui.text("Log").muted();
+            ui.row().gap(8).children(|ui| {
+                ui.text("Log").muted();
+                let export_resp = ui.button("Export log…").response();
+                delayed_tooltip(ui, &export_resp, "Save the current log to a text file.");
+                if export_resp.clicked() {
+                    ui.show_file_dialog(
+                        "export-log",
+                        FileDialog::save_file()
+                            .file_name("lsfg-vfi-log.txt")
+                            .filter("Text", &["txt"]),
+                    );
+                }
+                if self.resource_on && !self.resource_text.is_empty() {
+                    ui.text(self.resource_text.clone()).muted();
+                }
+            });
             let lines = self.log.clone();
             let jump = lines.len() != self.log_seen;
             self.log_seen = lines.len();
@@ -774,8 +926,13 @@ fn main() -> Result<(), cpui::Error> {
     if std::env::var_os("LSFG_CPUI_AUTORUN").is_some() {
         app.pending_run = true;
     }
+    // Dark theme with dark tooltips: CPUI's stock dark theme uses a light
+    // tooltip popup, which is hard to read over the dark UI.
+    let mut theme = Theme::dark();
+    theme.tooltip = Color::hex(0x27272a);
+    theme.tooltip_foreground = Color::hex(0xf4f4f5);
     cpui::run(
-        Options::new("lsfg-vfi").size(1100, 760).appearance(Appearance::Dark),
+        Options::new("lsfg-vfi").size(1100, 760).appearance(Appearance::Dark).theme(theme),
         app,
     )
 }

@@ -5,7 +5,7 @@
 
 use cpui::Waker;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +67,8 @@ pub struct VideoInfo {
     pub fps: f64,
     pub duration: f64,
     pub frames: u64,
+    pub codec: String,
+    pub pix_fmt: String,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +101,11 @@ pub struct RunOptions {
     pub flow: f32,
     /// LSFG model: "3.1" (default) or "4.0".
     pub model: String,
+    /// LSFG 4.0 color settings: bit depth ("8"/"10"/"16"), color space and
+    /// transfer function identifiers understood by the bridge.
+    pub bit_depth: String,
+    pub color_space: String,
+    pub transfer_function: String,
     pub interpolate: bool,
     pub upscale: bool,
     pub performance: bool,
@@ -114,6 +121,7 @@ pub struct RunOptions {
     pub gpu_upscale: bool,
     pub preview: bool,
     pub preview_fps: u32,
+    pub advanced_log: bool,
 }
 
 pub fn home() -> PathBuf {
@@ -604,7 +612,7 @@ pub fn probe(path: &str, ffprobe: Option<String>) -> Result<VideoInfo, String> {
     let output = command(&ffprobe)
         .args([
             "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,r_frame_rate,nb_frames:format=duration",
+            "-show_entries", "stream=width,height,r_frame_rate,nb_frames,codec_name,pix_fmt:format=duration",
             "-of", "json", path,
         ])
         .output()
@@ -640,6 +648,8 @@ pub fn probe(path: &str, ffprobe: Option<String>) -> Result<VideoInfo, String> {
         fps,
         duration,
         frames,
+        codec: stream["codec_name"].as_str().unwrap_or("?").to_string(),
+        pix_fmt: stream["pix_fmt"].as_str().unwrap_or("?").to_string(),
     })
 }
 
@@ -719,6 +729,248 @@ pub fn kill_pids(pids: &Pids) {
             let _ = pid;
         }
     }
+}
+
+/// How frames are represented on the ffmpeg side of the bridge pipes.
+/// ffmpeg has no packed A2B10G10R10 format and cannot convert to
+/// rgbaf16le here, so for 10/16-bit the ffmpeg stages use rgba64le and
+/// Rust threads pack/unpack between ffmpeg and the bridge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PipeConvert {
+    None,
+    Pack10,
+    Pack16f,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PipeFormat {
+    /// `-pix_fmt` for the ffmpeg decode/encode stages.
+    ffmpeg_fmt: &'static str,
+    /// Bytes per pixel in the ffmpeg-stage frames.
+    ffmpeg_bpp: usize,
+    /// Bytes per pixel in the bridge frames (what the bridge reads/writes).
+    bridge_bpp: usize,
+    convert: PipeConvert,
+}
+
+impl PipeFormat {
+    fn rgba() -> Self {
+        Self { ffmpeg_fmt: "rgba", ffmpeg_bpp: 4, bridge_bpp: 4, convert: PipeConvert::None }
+    }
+    fn is_plain_rgba(&self) -> bool {
+        self.convert == PipeConvert::None
+    }
+}
+
+fn effective_pipe_format(model: &str, bit_depth: &str, interpolate: bool) -> PipeFormat {
+    // The Windows bridge only does 8-bit 3.1; LSFG 4.0 color needs the
+    // Linux lsfg-vk 2.1.0 bridge.
+    if !interpolate || model != "4.0" || cfg!(windows) {
+        return PipeFormat::rgba();
+    }
+    match bit_depth {
+        "10" => PipeFormat {
+            ffmpeg_fmt: "rgba64le", ffmpeg_bpp: 8, bridge_bpp: 4,
+            convert: PipeConvert::Pack10,
+        },
+        "16" => PipeFormat {
+            ffmpeg_fmt: "rgba64le", ffmpeg_bpp: 8, bridge_bpp: 8,
+            convert: PipeConvert::Pack16f,
+        },
+        _ => PipeFormat::rgba(),
+    }
+}
+
+fn f32_to_f16(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let mut exp = ((bits >> 23) & 0xff) as i32 - 112;
+    let mant = bits & 0x7fffff;
+    if exp >= 31 {
+        return sign | 0x7c00;
+    }
+    if exp <= 0 {
+        if exp < -10 {
+            return sign;
+        }
+        let m = mant | 0x800000;
+        let shift = (14 - exp) as u32;
+        let half_mant = (m >> shift) as u16;
+        let rem = m & ((1u32 << shift) - 1);
+        let round = (rem > (1u32 << (shift - 1))) as u16;
+        return sign | half_mant + round;
+    }
+    let half_mant = (mant >> 13) as u16;
+    let rem = mant & 0x1fff;
+    let round = (rem > 0x1000) as u16;
+    sign | ((exp as u16) << 10) | half_mant + round
+}
+
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h as u32) << 16) & 0x8000_0000;
+    let exp = ((h >> 10) & 0x1f) as i32;
+    let mant = (h & 0x3ff) as u32;
+    let bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            // Subnormal half: normalize.
+            let mut e = -14i32;
+            let mut m = mant;
+            while m & 0x400 == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            sign | (((e + 127) as u32) << 23) | ((m & !0x400) << 13)
+        }
+    } else if exp == 31 {
+        sign | (0xff << 23) | (mant << 13)
+    } else {
+        sign | (((exp - 15 + 127) as u32) << 23) | (mant << 13)
+    };
+    f32::from_bits(bits)
+}
+
+fn read_exact_frame<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<bool> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if filled == 0 {
+        return Ok(false);
+    }
+    if filled < buf.len() {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated raw frame"));
+    }
+    Ok(true)
+}
+
+/// Packing direction: ffmpeg rgba64le frames -> bridge frames.
+fn copy_frames_pack<R: Read, W: Write>(
+    reader: &mut R, writer: &mut W, pixels: usize, mode: PipeConvert,
+) -> io::Result<()> {
+    let mut src = vec![0u8; pixels * 8];
+    let mut dst = vec![0u8; pixels * if mode == PipeConvert::Pack10 { 4 } else { 8 }];
+    while read_exact_frame(reader, &mut src)? {
+        match mode {
+            PipeConvert::Pack10 => {
+                for i in 0..pixels {
+                    let s = i * 8;
+                    let chan = |c: usize| -> u32 {
+                        (u16::from_le_bytes([src[s + c * 2], src[s + c * 2 + 1]]) >> 6) as u32
+                    };
+                    // A2B10G10R10: alpha keeps only its top 2 bits.
+                    let packed = (((chan(3) >> 8) & 0x3) << 30)
+                        | (chan(2) << 20) | (chan(1) << 10) | chan(0);
+                    dst[i * 4..i * 4 + 4].copy_from_slice(&packed.to_le_bytes());
+                }
+            }
+            PipeConvert::Pack16f => {
+                for i in 0..pixels * 4 {
+                    let v = u16::from_le_bytes([src[i * 2], src[i * 2 + 1]]);
+                    let half = f32_to_f16(v as f32 / 65535.0);
+                    dst[i * 2..i * 2 + 2].copy_from_slice(&half.to_le_bytes());
+                }
+            }
+            PipeConvert::None => unreachable!(),
+        }
+        writer.write_all(&dst)?;
+    }
+    writer.flush()
+}
+
+/// Unpacking direction: bridge frames -> ffmpeg rgba64le frames.
+fn copy_frames_unpack<R: Read, W: Write>(
+    reader: &mut R, writer: &mut W, pixels: usize, mode: PipeConvert,
+) -> io::Result<()> {
+    let mut src = vec![0u8; pixels * if mode == PipeConvert::Pack10 { 4 } else { 8 }];
+    let mut dst = vec![0u8; pixels * 8];
+    while read_exact_frame(reader, &mut src)? {
+        match mode {
+            PipeConvert::Pack10 => {
+                for i in 0..pixels {
+                    let p = u32::from_le_bytes([
+                        src[i * 4], src[i * 4 + 1], src[i * 4 + 2], src[i * 4 + 3],
+                    ]);
+                    let chans = [p & 0x3ff, (p >> 10) & 0x3ff, (p >> 20) & 0x3ff, (p >> 30) & 0x3];
+                    // Alpha is 2 bits in A2B10G10R10; scale it back to full range.
+                    let vals = [chans[0] << 6, chans[1] << 6, chans[2] << 6,
+                                chans[3] * 0x5555];
+                    for (c, v) in vals.iter().enumerate() {
+                        let s = i * 8 + c * 2;
+                        dst[s..s + 2].copy_from_slice(&(*v as u16).to_le_bytes());
+                    }
+                }
+            }
+            PipeConvert::Pack16f => {
+                for i in 0..pixels * 4 {
+                    let half = u16::from_le_bytes([src[i * 2], src[i * 2 + 1]]);
+                    let v = (f16_to_f32(half).clamp(0.0, 1.0) * 65535.0).round() as u16;
+                    dst[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            PipeConvert::None => unreachable!(),
+        }
+        writer.write_all(&dst)?;
+    }
+    writer.flush()
+}
+
+/// Copy a raw-frame pipe while counting complete frames, so upscale-only
+/// mode (no bridge) still reports progress and logs every 30 frames.
+fn copy_frames_counted<R: io::Read, W: io::Write>(
+    reader: &mut R,
+    writer: &mut W,
+    frame_bytes: usize,
+    emitter: &Emitter,
+    total_frames: f64,
+    label: &str,
+) -> Result<(), String> {
+    let mut buf = vec![0u8; frame_bytes];
+    let mut count: u64 = 0;
+    let started = Instant::now();
+    loop {
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            match reader.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        if filled == 0 {
+            break;
+        }
+        if filled < buf.len() {
+            return Err(format!(
+                "truncated raw frame from decode ({filled}/{} bytes)",
+                buf.len()
+            ));
+        }
+        writer
+            .write_all(&buf)
+            .map_err(|e| format!("writing frame to encoder: {e}"))?;
+        count += 1;
+        if total_frames > 0.0 {
+            emitter.progress(count as f64 / total_frames);
+        }
+        if count % 30 == 0 {
+            let secs = started.elapsed().as_secs_f64().max(0.001);
+            emitter.log(format!(
+                "[bridge] {count} frames, {:.4} fps",
+                count as f64 / secs
+            ));
+            let _ = label;
+        }
+    }
+    writer.flush().map_err(|e| format!("flushing encoder pipe: {e}"))?;
+    Ok(())
 }
 
 fn spawn_stderr(child: &mut Child, emitter: Emitter, prefix: &str, total_frames: f64) {
@@ -862,6 +1114,183 @@ pub fn run_pipeline(opts: RunOptions, emitter: Emitter, pids: Pids) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_os_line() -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Ok(text) = fs::read_to_string("/etc/os-release") {
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
+                parts.push(v.trim_matches('"').to_string());
+                break;
+            }
+        }
+    }
+    if let Ok(kernel) = fs::read_to_string("/proc/sys/kernel/osrelease") {
+        parts.push(format!("kernel {}", kernel.trim()));
+    }
+    if parts.is_empty() { "Linux".to_string() } else { parts.join(" | ") }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_cpu_line() -> String {
+    let mut name = String::new();
+    if let Ok(text) = fs::read_to_string("/proc/cpuinfo") {
+        for line in text.lines() {
+            if line.starts_with("model name") {
+                if let Some((_, v)) = line.split_once(':') {
+                    name = v.trim().to_string();
+                }
+                break;
+            }
+        }
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    if name.is_empty() {
+        format!("{threads} threads")
+    } else {
+        format!("{name} ({threads} threads)")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_ram_line() -> String {
+    if let Ok(text) = fs::read_to_string("/proc/meminfo") {
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
+                    return format!("{:.1} GB", kb as f64 / 1048576.0);
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn vulkan_gpu_line() -> String {
+    let Some(vulkaninfo) = which_tool("vulkaninfo") else {
+        return String::new();
+    };
+    let Ok(output) = command(&vulkaninfo).arg("--summary").output() else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        if let Some((_, v)) = line.split_once('=') {
+            if line.contains("deviceName") {
+                return v.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn on_off(v: bool) -> &'static str {
+    if v { "on" } else { "off" }
+}
+
+/// Advanced-log block printed at the start of a run: computer specs,
+/// video specs, and the effective run settings. File names only (no
+/// paths) so logs can be shared as-is.
+#[allow(clippy::too_many_arguments)]
+fn log_advanced_log(
+    emitter: &Emitter,
+    opts: &RunOptions,
+    interp_w: u32,
+    interp_h: u32,
+    encode_w: u32,
+    encode_h: u32,
+    frame_fps: f64,
+    frame_count: u64,
+    frame_duration: f64,
+    pipe_format: PipeFormat,
+    mode_label: &str,
+) {
+    let log = |s: String| emitter.log(format!("[advanced] {s}"));
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    log("=== system ===".to_string());
+    #[cfg(target_os = "linux")]
+    {
+        log(format!("OS: {}", linux_os_line()));
+        log(format!("CPU: {}", linux_cpu_line()));
+        let ram = linux_ram_line();
+        if !ram.is_empty() {
+            log(format!("RAM: {ram}"));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        #[cfg(windows)]
+        {
+            let cpu = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default();
+            log(format!("OS: Windows | CPU: {cpu} ({threads} threads)"));
+        }
+        #[cfg(not(windows))]
+        {
+            log(format!(
+                "OS: {} | CPU: {} threads",
+                std::env::consts::OS, threads
+            ));
+        }
+    }
+    let gpu = vulkan_gpu_line();
+    if !gpu.is_empty() {
+        log(format!("GPU (Vulkan): {gpu}"));
+    }
+    if let Ok(out) = command(&opts.ffmpeg).arg("-version").output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(first) = text.lines().next() {
+            log(format!("ffmpeg: {}", first.trim()));
+        }
+    }
+    log("=== video ===".to_string());
+    let file_name = Path::new(&opts.input)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| opts.input.clone());
+    match probe(&opts.input, Some(opts.ffprobe.clone())) {
+        Ok(info) => log(format!(
+            "file: {file_name} | {}x{} @ {:.3} fps | {} frames | {:.1}s | {} {}",
+            info.width, info.height, info.fps, info.frames, info.duration,
+            info.codec, info.pix_fmt
+        )),
+        Err(_) => log(format!(
+            "file: {file_name} | {}x{} @ {frame_fps} fps | {frame_count} frames | {frame_duration:.1}s",
+            opts.width, opts.height
+        )),
+    }
+    let target_fps = if opts.interpolate {
+        frame_fps * opts.multiplier as f64
+    } else {
+        frame_fps
+    };
+    log("=== run settings ===".to_string());
+    log(format!(
+        "interpolate: {} | model: {} | multiplier: {}x | flow: {:.2} | performance: {} | fp16: {}",
+        on_off(opts.interpolate), opts.model,
+        if opts.interpolate { opts.multiplier } else { 1 },
+        opts.flow, on_off(opts.performance), on_off(opts.fp16)
+    ));
+    log(format!(
+        "color: bit-depth {} | color-space {} | transfer {} | ffmpeg pix_fmt {} ({} bytes/px)",
+        opts.bit_depth, opts.color_space, opts.transfer_function,
+        pipe_format.ffmpeg_fmt, pipe_format.ffmpeg_bpp
+    ));
+    log(format!(
+        "sizes: process {}x{} -> encode {}x{} @ {target_fps} fps | upscale-to: {}",
+        interp_w, interp_h, encode_w, encode_h, opts.upscale_to
+    ));
+    log(format!(
+        "pipeline: {mode_label} | vaapi: {} | gpu-decode: {} | gpu-upscale: {} | scene-detect: {} | big-pipes: {} | audio: {} | preview: {}",
+        on_off(opts.vaapi), on_off(opts.gpu_decode), on_off(opts.gpu_upscale),
+        on_off(opts.scene_detect), on_off(opts.big_pipes),
+        on_off(opts.audio), on_off(opts.preview)
+    ));
+}
+
 fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) -> Result<(), String> {
     let mut opts = opts_owned;
     let mut required = vec![("input", opts.input.as_str())];
@@ -909,6 +1338,15 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     } else {
         (opts.width, opts.height)
     };
+    // Decode must emit frames at the size the next stage expects: the
+    // interpolation size when interpolating, otherwise the encode size.
+    // (Using interp_* here in upscale-only mode made GPU decode shrink
+    // frames while the encoder still expected full-size raw frames.)
+    let (decode_w, decode_h) = if opts.interpolate {
+        (interp_w, interp_h)
+    } else {
+        (encode_w, encode_h)
+    };
 
     clean_stale_shm(&opts.tmp_dir);
     let (frame_fps, frame_duration, frame_count) =
@@ -931,11 +1369,23 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
         };
     let _ = frame_duration;
     let total_frames = frame_count as f64;
-    let input_bytes = frame_count * interp_w as u64 * interp_h as u64 * 4;
+    // 10/16-bit frames are packed/unpacked by Rust threads between the
+    // ffmpeg stages (rgba64le) and the bridge, which only works in pipe
+    // mode — the shared-memory file path feeds the bridge directly.
+    let pipe_format = effective_pipe_format(&opts.model, &opts.bit_depth, opts.interpolate);
+    if !pipe_format.is_plain_rgba() && (opts.shm || opts.sequential) {
+        emitter.log(format!(
+            "[bridge] {}-bit color needs pipe mode — shared memory disabled",
+            opts.bit_depth
+        ));
+    }
+    let input_bytes = frame_count * interp_w as u64 * interp_h as u64
+        * pipe_format.bridge_bpp as u64;
     let output_bytes = input_bytes * opts.multiplier as u64;
 
-    let full_shm = opts.interpolate && opts.sequential;
-    let input_shm = opts.interpolate && opts.shm && !full_shm && frame_count > 0;
+    let full_shm = opts.interpolate && opts.sequential && pipe_format.is_plain_rgba();
+    let input_shm = opts.interpolate && opts.shm && !full_shm && frame_count > 0
+        && pipe_format.is_plain_rgba();
     let (mut shm_in, mut shm_out) = (String::new(), String::new());
     if full_shm || input_shm {
         let tag = format!(
@@ -1028,6 +1478,22 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
         }
     }
 
+    if opts.advanced_log {
+        let mode_label = if !shm_in.is_empty() && !shm_out.is_empty() {
+            "shared memory (sequential)"
+        } else if !shm_in.is_empty() {
+            "shared memory input + pipes"
+        } else if opts.interpolate {
+            "pipes"
+        } else {
+            "pipes (upscale only)"
+        };
+        log_advanced_log(
+            emitter, &opts, interp_w, interp_h, encode_w, encode_h,
+            frame_fps, frame_count, frame_duration, pipe_format, mode_label,
+        );
+    }
+
     let target_fps = if opts.interpolate {
         frame_fps * opts.multiplier as f64
     } else {
@@ -1041,6 +1507,9 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
         "--flow".into(), opts.flow.to_string(),
         "--multiplier".into(), opts.multiplier.to_string(),
         "--model".into(), opts.model.clone(),
+        "--bit-depth".into(), opts.bit_depth.clone(),
+        "--color-space".into(), opts.color_space.clone(),
+        "--transfer-function".into(), opts.transfer_function.clone(),
         // LSFG 4.0 has no performance mode.
         if opts.performance && !model_40 { "--performance".into() } else { "--no-performance".into() },
         if opts.fp16 { "--fp16".into() } else { "--no-fp16".into() },
@@ -1067,14 +1536,14 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     }
 
     let mut decode_args: Vec<String> = vec![];
-    if opts.gpu_decode && cfg!(target_os = "linux") {
+    if opts.gpu_decode && cfg!(target_os = "linux") && pipe_format.is_plain_rgba() {
         decode_args.extend([
             "-v".into(), "error".into(), "-y".into(),
             "-hwaccel".into(), "vaapi".into(),
             "-hwaccel_device".into(), "/dev/dri/renderD128".into(),
             "-hwaccel_output_format".into(), "vaapi".into(),
             "-i".into(), opts.input.clone(),
-            "-vf".into(), format!("scale_vaapi=w={interp_w}:h={interp_h}:mode=hq,hwdownload,format=rgba"),
+            "-vf".into(), format!("scale_vaapi=w={decode_w}:h={decode_h}:mode=hq,hwdownload,format={}", pipe_format.ffmpeg_fmt),
         ]);
     } else {
         decode_args.extend([
@@ -1086,9 +1555,11 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
         let mut filters: Vec<String> = Vec::new();
         if scaled {
             filters.push(format!(
-                "scale={interp_w}:{interp_h}:flags={}",
+                "scale={decode_w}:{decode_h}:flags={}",
                 if interp_h <= 540 { "neighbor" } else { "bicubic" }
             ));
+        } else if !opts.interpolate && (decode_w != opts.width || decode_h != opts.height) {
+            filters.push(format!("scale={decode_w}:{decode_h}"));
         }
         if !filters.is_empty() {
             decode_args.extend(["-vf".into(), filters.join(",")]);
@@ -1096,7 +1567,7 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     }
     decode_args.extend([
         "-f".into(), "rawvideo".into(),
-        "-pix_fmt".into(), "rgba".into(),
+        "-pix_fmt".into(), pipe_format.ffmpeg_fmt.into(),
         if !shm_in.is_empty() { shm_in.clone() } else { "-".into() },
     ]);
 
@@ -1113,7 +1584,7 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     }
     encode_args.extend([
         "-f".into(), "rawvideo".into(),
-        "-pix_fmt".into(), "rgba".into(),
+        "-pix_fmt".into(), pipe_format.ffmpeg_fmt.into(),
         "-s".into(), format!("{encode_w}x{encode_h}"),
         "-r".into(), format!("{target_fps}"),
         "-i".into(), if !shm_out.is_empty() { shm_out.clone() } else { "-".into() },
@@ -1143,7 +1614,9 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     encode_args.extend(["-y".into(), opts.output.clone()]);
 
     let preview_stop = Arc::new(AtomicBool::new(false));
-    if opts.preview && shm_in.is_empty() {
+    // The preview encoder reads bridge output directly, so it cannot be
+    // used with the 10/16-bit packing threads in between.
+    if opts.preview && shm_in.is_empty() && pipe_format.is_plain_rgba() {
         let input = if shm_out.is_empty() { "-" } else { shm_out.as_str() };
         encode_args = preview_encode_args(&opts, encode_w, encode_h, target_fps, scaled, input);
         let _ = fs::remove_file(preview_path());
@@ -1231,7 +1704,7 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
 
         if !opts.interpolate {
             let mut encode = command(&opts.ffmpeg)
-                .args(&encode_args_without_audio_map(&opts, &encode_args))
+                .args(&encode_args)
                 .stdin(Stdio::piped()).stderr(Stdio::piped())
                 .spawn().map_err(|e| format!("encode: {e}"))?;
             register_pids(pids, &[&decode, &encode]);
@@ -1239,12 +1712,26 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
             spawn_stderr(&mut encode, emitter.clone(), "upscale", total_frames);
             let mut dout = decode.stdout.take().unwrap();
             let mut ein = encode.stdin.take().unwrap();
+            let pipe_emitter = emitter.clone();
+            let frame_bytes = (encode_w as usize)
+                .saturating_mul(encode_h as usize)
+                .saturating_mul(4);
             let pipe = thread::spawn(move || {
-                let _ = io::copy(&mut dout, &mut ein);
+                copy_frames_counted(
+                    &mut dout,
+                    &mut ein,
+                    frame_bytes,
+                    &pipe_emitter,
+                    total_frames,
+                    "upscale",
+                )
             });
             let ds = decode.wait().map_err(|e| e.to_string())?;
             let es = encode.wait().map_err(|e| e.to_string())?;
-            let _ = pipe.join();
+            let pipe_result = pipe.join().unwrap_or_else(|_| Err("upscale pipe thread panicked".to_string()));
+            if let Err(e) = pipe_result {
+                return Err(format!("decode->encode pipe failed: {e}"));
+            }
             if !ds.success() {
                 return Err(format!("decode exited with {ds}"));
             }
@@ -1267,13 +1754,23 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
 
         let mut dout = decode.stdout.take().unwrap();
         let mut bin = bridge.stdin.take().unwrap();
+        let convert = pipe_format.convert;
+        let pixels = interp_w as usize * interp_h as usize;
         let pipe1 = thread::spawn(move || {
-            let _ = io::copy(&mut dout, &mut bin);
+            if convert == PipeConvert::None {
+                let _ = io::copy(&mut dout, &mut bin);
+            } else {
+                let _ = copy_frames_pack(&mut dout, &mut bin, pixels, convert);
+            }
         });
         let mut bout = bridge.stdout.take().unwrap();
         let mut ein = encode.stdin.take().unwrap();
         let pipe2 = thread::spawn(move || {
-            let _ = io::copy(&mut bout, &mut ein);
+            if convert == PipeConvert::None {
+                let _ = io::copy(&mut bout, &mut ein);
+            } else {
+                let _ = copy_frames_unpack(&mut bout, &mut ein, pixels, convert);
+            }
         });
         let ds = decode.wait().map_err(|e| e.to_string())?;
         let bs = bridge.wait().map_err(|e| e.to_string())?;
@@ -1301,12 +1798,6 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     result
 }
 
-fn encode_args_without_audio_map(opts: &RunOptions, args: &[String]) -> Vec<String> {
-    // Upscale-only keeps the same encode args (audio input is input #1).
-    let _ = opts;
-    args.to_vec()
-}
-
 struct BenchOpts {
     input: String,
     dll: String,
@@ -1318,6 +1809,9 @@ struct BenchOpts {
     multiplier: u32,
     tier: String,
     model: String,
+    bit_depth: String,
+    color_space: String,
+    transfer_function: String,
     seconds: f64,
 }
 
@@ -1335,6 +1829,7 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
     };
     let scaled = ih != opts.height;
     let out_fps = opts.fps * opts.multiplier as f64;
+    let pipe_format = effective_pipe_format(&opts.model, &opts.bit_depth, true);
     let out = std::env::temp_dir().join(format!("lsfg-vfi-bench-{}-{index}.mp4", std::process::id()));
     let out_s = out.to_string_lossy().into_owned();
 
@@ -1349,7 +1844,7 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
             format!("scale={iw}:{ih}:flags={}", if ih <= 540 { "neighbor" } else { "bicubic" }),
         ]);
     }
-    dargs.extend(["-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(), "-".into()]);
+    dargs.extend(["-f".into(), "rawvideo".into(), "-pix_fmt".into(), pipe_format.ffmpeg_fmt.into(), "-".into()]);
 
     let bargs: Vec<String> = vec![
         "--dll".into(), opts.dll.clone(),
@@ -1358,6 +1853,9 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
         "--flow".into(), flow.to_string(),
         "--multiplier".into(), opts.multiplier.to_string(),
         "--model".into(), opts.model.clone(),
+        "--bit-depth".into(), opts.bit_depth.clone(),
+        "--color-space".into(), opts.color_space.clone(),
+        "--transfer-function".into(), opts.transfer_function.clone(),
         // LSFG 4.0 has no performance mode.
         if opts.model == "4.0" { "--no-performance".into() } else { "--performance".into() },
         "--no-fp16".into(),
@@ -1365,7 +1863,7 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
 
     let mut eargs: Vec<String> = vec![
         "-v".into(), "error".into(),
-        "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
+        "-f".into(), "rawvideo".into(), "-pix_fmt".into(), pipe_format.ffmpeg_fmt.into(),
         "-s".into(), format!("{iw}x{ih}"),
         "-r".into(), out_fps.to_string(),
         "-i".into(), "-".into(),
@@ -1420,13 +1918,23 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
 
     let mut dout = decode.stdout.take().unwrap();
     let mut bin = bridge.stdin.take().unwrap();
+    let convert = pipe_format.convert;
+    let pixels = iw as usize * ih as usize;
     let in_pipe = thread::spawn(move || {
-        let _ = io::copy(&mut dout, &mut bin);
+        if convert == PipeConvert::None {
+            let _ = io::copy(&mut dout, &mut bin);
+        } else {
+            let _ = copy_frames_pack(&mut dout, &mut bin, pixels, convert);
+        }
     });
     let mut bout = bridge.stdout.take().unwrap();
     let mut ein = encode.stdin.take().unwrap();
     let out_pipe = thread::spawn(move || {
-        let _ = io::copy(&mut bout, &mut ein);
+        if convert == PipeConvert::None {
+            let _ = io::copy(&mut bout, &mut ein);
+        } else {
+            let _ = copy_frames_unpack(&mut bout, &mut ein, pixels, convert);
+        }
     });
 
     let mut berr = bridge.stderr.take().unwrap();
@@ -1520,6 +2028,9 @@ pub fn run_benchmark(opts: RunOptions, tier: String, emitter: Emitter) {
             multiplier: opts.multiplier,
             tier: tier.clone(),
             model: opts.model.clone(),
+            bit_depth: opts.bit_depth.clone(),
+            color_space: opts.color_space.clone(),
+            transfer_function: opts.transfer_function.clone(),
             seconds: 3.0,
         };
         let (min_flow, min_height, full_only) = match tier.as_str() {
