@@ -53,6 +53,28 @@ VERSION="${LSFG_VFI_VERSION#v}"
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
+# Up-front download notice + confirmation, before anything is fetched:
+# a first install pulls sources, the Rust toolchain/crates,
+# appimagetool, and any missing system packages (roughly 200 MB+).
+# Updates with a warm cache download much less.
+if [ "$CHECK_ONLY" = 0 ]; then
+  echo "This installer will download roughly 200 MB or more on a first"
+  echo "install (lsfg-vfi + lsfg-vk sources, Rust toolchain and crates,"
+  echo "appimagetool, plus any missing system packages), then build locally."
+  echo "Updates with a warm cache download much less."
+  if [ -t 0 ]; then
+    printf "Continue? [y/N] "
+    ans=""
+    read -r ans || ans=""
+    case "$ans" in
+      y|Y|yes|YES) ;;
+      *) echo "Aborted by user; nothing was downloaded."; exit 0 ;;
+    esac
+  else
+    echo "Non-interactive run: continuing without confirmation."
+  fi
+fi
+
 # Find the source root. The script ships two ways:
 #   - in the repo at scripts/install.sh  → repo root is the parent folder
 #   - standalone release asset          → fetch the repo into the cache
@@ -134,6 +156,69 @@ install_pkgs() {
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Mirror the app's VA-API probe: init a device on a render node and
+# hwupload one frame. Needs ffmpeg; returns false until it exists.
+vaapi_works() {
+  have ffmpeg || return 1
+  local dev=""
+  for d in /dev/dri/renderD*; do
+    [ -e "$d" ] && { dev="$d"; break; }
+  done
+  [ -n "$dev" ] || return 1
+  ffmpeg -v error -init_hw_device "vaapi=va:$dev" \
+    -f lavfi -i "color=c=black:s=1920x1080:r=1" -frames:v 1 \
+    -vf "format=nv12,hwupload" -f null - >/dev/null 2>&1
+}
+
+# VA-API driver packages for this distro/GPU vendor, one per line.
+vaapi_packages() {
+  local vendor=""
+  local vf
+  for vf in /sys/class/drm/card*/device/vendor; do
+    [ -r "$vf" ] || continue
+    case "$(cat "$vf" 2>/dev/null)" in
+      0x8086) vendor="intel"; break ;;
+      0x1002) vendor="amd"; break ;;
+      0x10de) vendor="nvidia"; break ;;
+    esac
+  done
+  if [ -z "$vendor" ] && have lspci; then
+    local line
+    line="$(lspci -nn 2>/dev/null | grep -iE 'VGA|3D|Display' | head -1 | tr '[:upper:]' '[:lower:]')"
+    case "$line" in
+      *intel*) vendor="intel" ;;
+      *amd*|*advanced\ micro*|*ati*) vendor="amd" ;;
+      *nvidia*) vendor="nvidia" ;;
+    esac
+  fi
+  case "$DISTRO" in
+    arch|manjaro|endeavouros)
+      echo libva; echo libva-utils
+      case "$vendor" in
+        amd) echo mesa ;;
+        nvidia) echo libva-nvidia-driver ;;
+        *) echo intel-media-driver ;;
+      esac
+      ;;
+    debian|ubuntu|linuxmint|pop)
+      echo libva2; echo libva-utils
+      case "$vendor" in
+        amd) echo mesa-va-drivers ;;
+        nvidia) echo libva-nvidia-driver ;;
+        *) echo intel-media-va-driver ;;
+      esac
+      ;;
+    fedora|rhel|centos)
+      echo libva; echo libva-utils
+      case "$vendor" in
+        amd) echo mesa-va-drivers ;;
+        nvidia) echo libva-nvidia-driver ;;
+        *) echo intel-media-driver ;;
+      esac
+      ;;
+  esac
+}
+
 check_deps() {
   local -a missing=()
   info "Preflight check ($DISTRO)"
@@ -150,14 +235,26 @@ check_deps() {
     miss "vulkan loader"; missing+=("vulkan-loader")
   fi
 
-  if [ ${#missing[@]} -eq 0 ]; then
+  # VA-API is optional (GPU encode/decode/upscale). Missing VA-API
+  # never fails the install; the user is offered the driver below.
+  local vaapi_ok=1
+  if vaapi_works; then
+    ok "VA-API"
+  else
+    miss "VA-API (optional)"
+    vaapi_ok=0
+  fi
+
+  if [ ${#missing[@]} -eq 0 ] && [ "$vaapi_ok" = 1 ]; then
     echo "All dependencies present."
     return 0
   fi
 
-  echo "Missing: ${missing[*]}"
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "Missing: ${missing[*]}"
+  fi
   if [ "$CHECK_ONLY" = 1 ]; then
-    return 1
+    [ ${#missing[@]} -gt 0 ] && return 1 || return 0
   fi
 
   local -a sys_pkgs=()
@@ -215,6 +312,45 @@ check_deps() {
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
     # shellcheck disable=SC1091
     source "$HOME/.cargo/env" || true
+  fi
+
+  # Optional VA-API driver install (y/n). Re-probe first: ffmpeg may
+  # have just been installed above.
+  if [ "$vaapi_ok" = 0 ] && vaapi_works; then
+    ok "VA-API"
+    vaapi_ok=1
+  fi
+  if [ "$vaapi_ok" = 0 ]; then
+    echo "Note: VA-API is unavailable; GPU encode/decode/upscale will be"
+    echo "disabled and encoding will fall back to the CPU. Frame generation"
+    echo "itself does not need VA-API."
+    if [ -t 0 ]; then
+      local ans=""
+      printf "Install the VA-API driver for your GPU now? [y/N] "
+      read -r ans || ans=""
+      case "$ans" in
+        y|Y|yes|YES)
+          local -a va_pkgs=()
+          mapfile -t va_pkgs < <(vaapi_packages)
+          if [ ${#va_pkgs[@]} -gt 0 ]; then
+            install_pkgs "${va_pkgs[@]}" || echo "WARNING: VA-API driver install failed; continuing without VA-API."
+            if vaapi_works; then
+              ok "VA-API"
+            else
+              echo "note: VA-API still unavailable (driver may need a re-login, or no driver supports this GPU)."
+            fi
+          else
+            echo "note: no VA-API packages known for distro '$DISTRO'; install your GPU's VA-API driver manually."
+          fi
+          ;;
+        *)
+          echo "Skipping VA-API driver install."
+          ;;
+      esac
+    else
+      echo "Non-interactive run: skipping VA-API driver install."
+      echo "Install your GPU's VA-API driver manually if you want GPU encode."
+    fi
   fi
 }
 
@@ -321,6 +457,13 @@ fi
 # --- native CPUI build ----------------------------------------------------
 cd "$ROOT"
 info "Building bridge"
+# A bridge built from a different lsfg-vfi version can reject newer GUI
+# arguments (e.g. older bridges die on --bit-depth, issue #19). Force a
+# rebuild whenever the version stamp doesn't match this install.
+if [ -f "$ROOT/build/bridge" ] && [ "$(cat "$ROOT/build/.lsfg-vfi-version" 2>/dev/null)" != "$VERSION" ]; then
+  echo "Bridge was built from a different lsfg-vfi version; rebuilding."
+  rm -f "$ROOT/build/bridge"
+fi
 # lsfg-vk 2.1.0's LSFG 4.0 signature exceeds the default constexpr limits.
 # Clang is faster; GCC needs a much larger ops limit (~2 min).
 if have clang++; then
@@ -329,6 +472,8 @@ if have clang++; then
 else
   make LSFG_SRC="$SRC" CXXFLAGS="-std=c++20 -O2 -fconstexpr-ops-limit=4000000000"
 fi
+mkdir -p "$ROOT/build"
+echo "$VERSION" > "$ROOT/build/.lsfg-vfi-version"
 
 info "Building CPUI GUI"
 (cd "$ROOT/cpui" && cargo build --release)
@@ -380,9 +525,28 @@ done
 [ -f "$ICONS/icon.png" ] && cp "$ICONS/icon.png" "$APPDIR/lsfg-vfi.png"
 printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"\n' > "$APPDIR/AppRun"
 chmod +x "$APPDIR/AppRun"
-printf '[Desktop Entry]\nType=Application\nName=lsfg-vfi\nGenericName=Video frame interpolation\nComment=Fast video frame interpolation using lsfg-vk\nExec=lsfg-vfi-cpui\nIcon=lsfg-vfi\nTerminal=false\nCategories=Video;Graphics;\n' \
-  > "$APPDIR/lsfg-vfi.desktop"
-cp "$APPDIR/lsfg-vfi.desktop" "$APPDIR/usr/share/applications/lsfg-vfi.desktop"
+printf '[Desktop Entry]\nType=Application\nName=lsfg-vfi\nGenericName=Video frame interpolation\nComment=Fast video frame interpolation using lsfg-vk\nExec=lsfg-vfi-cpui\nIcon=lsfg-vfi\nTerminal=false\nCategories=AudioVideo;\n' \
+  > "$APPDIR/io.github.theown68.lsfg-vfi.desktop"
+cp "$APPDIR/io.github.theown68.lsfg-vfi.desktop" "$APPDIR/usr/share/applications/io.github.theown68.lsfg-vfi.desktop"
+mkdir -p "$APPDIR/usr/share/metainfo"
+cat > "$APPDIR/usr/share/metainfo/io.github.theown68.lsfg-vfi.appdata.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.theown68.lsfg-vfi</id>
+  <name>lsfg-vfi</name>
+  <summary>Fast video frame interpolation using lsfg-vk</summary>
+  <description>
+    <p>Fast video frame interpolation for your own videos using the Lossless Scaling frame generation engine (lsfg-vk) via Vulkan. Decode, generate intermediate frames, and encode — all on the GPU where it matters, with a native desktop GUI.</p>
+  </description>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.theown68"><name>TheOwn68</name></developer>
+  <url type="homepage">https://github.com/TheOwn68/lsfg-vfi</url>
+  <launchable type="desktop-id">io.github.theown68.lsfg-vfi.desktop</launchable>
+  <provides><binary>lsfg-vfi-cpui</binary></provides>
+  <content_rating type="oars-1.1"/>
+</component>
+EOF
 mkdir -p "$ROOT/dist-appimage"
 APP="$ROOT/dist-appimage/lsfg-vfi-cpui-${VERSION}-x86_64.AppImage"
 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --appimage-extract-and-run "$APPDIR" "$APP"
@@ -410,7 +574,7 @@ for sz in 32 128 256 512; do
   cp "$src_icon" "$HOME/.local/share/icons/hicolor/${sz}x${sz}/apps/lsfg-vfi.png"
 done
 gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
-cat > "$HOME/.local/share/applications/lsfg-vfi.desktop" <<DESKTOP
+cat > "$HOME/.local/share/applications/io.github.theown68.lsfg-vfi.desktop" <<DESKTOP
 [Desktop Entry]
 Name=lsfg-vfi
 Comment=Fast video frame interpolation
@@ -418,7 +582,7 @@ Exec=$HOME/.local/bin/lsfg-vfi.AppImage --appimage-extract-and-run
 Icon=lsfg-vfi
 Type=Application
 Terminal=false
-Categories=Video;Multimedia;
+Categories=AudioVideo;
 DESKTOP
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 

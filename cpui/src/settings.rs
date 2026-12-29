@@ -83,7 +83,7 @@ impl Default for Settings {
             interp_height: "0".to_string(),
             preview_fps: "15".to_string(),
             upscale_to: "0".to_string(),
-            tier: "balanced".to_string(),
+            tier: "auto".to_string(),
             model: default_model(),
             bit_depth: default_bit_depth(),
             color_space: default_color_space(),

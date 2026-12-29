@@ -76,9 +76,25 @@ pub struct BenchResult {
     pub height: u32,
     pub flow: f64,
     pub low_mem: bool,
-    pub seconds: f64,
     pub fps: f64,
-    pub out_frames: u64,
+    /// Bridge-measured generation time per generated frame (ms), if reported.
+    pub generate_ms: f64,
+    pub performance: bool,
+    /// Encode-only throughput (output fps while encoding), if reported.
+    pub encode_fps: f64,
+    pub gpu_upscale: bool,
+    /// Shared-memory mode used for this trial (input or full sequential).
+    pub shm: bool,
+    pub mode: BenchMode,
+    /// Whole-pipeline wall-clock throughput (includes decode/encode).
+    pub wall_fps: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BenchMode {
+    Pipes,
+    InputShm,
+    FullShm,
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +156,7 @@ fn command(program: &str) -> Command {
 
 pub fn which(name: &str) -> Option<String> {
     let path = std::env::var("PATH").unwrap_or_default();
-    for dir in path.split(|c| c == ':' || c == ';') {
+    for dir in path.split([':', ';']) {
         let dir = dir.trim().trim_matches('"');
         if dir.is_empty() {
             continue;
@@ -392,133 +408,6 @@ pub fn detect() -> Detected {
     }
 }
 
-pub struct ResourceStats {
-    pub cpu_percent: f64,
-    pub mem_used_kb: u64,
-    pub mem_total_kb: u64,
-    pub mem_percent: f64,
-    pub gpu_percent: Option<f64>,
-}
-
-#[cfg(unix)]
-fn cpu_times() -> (u64, u64) {
-    let Ok(stat) = fs::read_to_string("/proc/stat") else {
-        return (0, 0);
-    };
-    let Some(line) = stat.lines().next() else {
-        return (0, 0);
-    };
-    let fields: Vec<u64> = line
-        .split_whitespace()
-        .skip(1)
-        .filter_map(|s| s.parse::<u64>().ok())
-        .collect();
-    let total: u64 = fields.iter().sum();
-    let idle = fields.get(3).copied().unwrap_or(0) + fields.get(4).copied().unwrap_or(0);
-    (total, idle)
-}
-
-fn intel_gpu_top_busy() -> Option<f64> {
-    let output = command("intel_gpu_top")
-        .args(["-s", "100", "-n", "2", "-J", "-o", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let sample = value.as_array()?.last()?.clone();
-    let engines = sample.get("engines")?.as_object()?;
-    let mut max_busy = 0.0f64;
-    let mut saw = false;
-    for engine in engines.values() {
-        if let Some(busy) = engine.get("busy").and_then(|b| b.as_f64()) {
-            saw = true;
-            if busy > max_busy {
-                max_busy = busy;
-            }
-        }
-    }
-    if saw {
-        Some(max_busy)
-    } else {
-        None
-    }
-}
-
-pub fn resource_stats() -> ResourceStats {
-    let mut out = ResourceStats {
-        cpu_percent: 0.0,
-        mem_used_kb: 0,
-        mem_total_kb: 0,
-        mem_percent: 0.0,
-        gpu_percent: None,
-    };
-    #[cfg(unix)]
-    {
-        let (t1, i1) = cpu_times();
-        thread::sleep(Duration::from_millis(120));
-        let (t2, i2) = cpu_times();
-        let total = t2.saturating_sub(t1);
-        let idle = i2.saturating_sub(i1);
-        if total > 0 {
-            out.cpu_percent = (total.saturating_sub(idle)) as f64 / total as f64 * 100.0;
-        }
-        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
-            let mut total_kb = 0u64;
-            let mut avail_kb = 0u64;
-            for line in meminfo.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                    avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                }
-            }
-            out.mem_total_kb = total_kb;
-            out.mem_used_kb = total_kb.saturating_sub(avail_kb);
-            if total_kb > 0 {
-                out.mem_percent = out.mem_used_kb as f64 / total_kb as f64 * 100.0;
-            }
-        }
-        if let Ok(cards) = fs::read_dir("/sys/class/drm") {
-            for entry in cards.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.starts_with("card") || name.contains("renderD") {
-                    continue;
-                }
-                let path = entry.path().join("device/gpu_busy_percent");
-                if let Ok(text) = fs::read_to_string(&path) {
-                    if let Ok(v) = text.trim().parse::<f64>() {
-                        out.gpu_percent = Some(v);
-                        break;
-                    }
-                }
-            }
-        }
-        if out.gpu_percent.is_none() {
-            out.gpu_percent = intel_gpu_top_busy();
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod resource_tests {
-    #[test]
-    fn resource_stats_reports_real_memory() {
-        let r = super::resource_stats();
-        if cfg!(unix) && std::path::Path::new("/proc/meminfo").exists() {
-            assert!(r.mem_total_kb > 0, "mem_total_kb");
-            assert!(r.mem_used_kb <= r.mem_total_kb, "used <= total");
-            assert!((0.0..=100.0).contains(&r.mem_percent), "mem_percent");
-        }
-        assert!(super::resource_line().contains("CPU"));
-    }
-}
 
 fn proc_ticks_rss(pid: u32) -> Option<(u64, u64)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -784,7 +673,7 @@ fn effective_pipe_format(model: &str, bit_depth: &str, interpolate: bool) -> Pip
 fn f32_to_f16(v: f32) -> u16 {
     let bits = v.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
-    let mut exp = ((bits >> 23) & 0xff) as i32 - 112;
+    let exp = ((bits >> 23) & 0xff) as i32 - 112;
     let mant = bits & 0x7fffff;
     if exp >= 31 {
         return sign | 0x7c00;
@@ -798,12 +687,12 @@ fn f32_to_f16(v: f32) -> u16 {
         let half_mant = (m >> shift) as u16;
         let rem = m & ((1u32 << shift) - 1);
         let round = (rem > (1u32 << (shift - 1))) as u16;
-        return sign | half_mant + round;
+        return sign | (half_mant + round);
     }
     let half_mant = (mant >> 13) as u16;
     let rem = mant & 0x1fff;
     let round = (rem > 0x1000) as u16;
-    sign | ((exp as u16) << 10) | half_mant + round
+    sign | ((exp as u16) << 10) | (half_mant + round)
 }
 
 fn f16_to_f32(h: u16) -> f32 {
@@ -921,6 +810,26 @@ fn copy_frames_unpack<R: Read, W: Write>(
     writer.flush()
 }
 
+/// Copy a pipe with a frame-scale buffer. `io::copy`'s default 8 KB
+/// buffer means hundreds of tiny reads/writes per video frame, which
+/// shows up directly in the bridge's write timing.
+fn copy_buffered<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> io::Result<u64> {
+    let mut buf = vec![0u8; 1 << 20];
+    let mut total: u64 = 0;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        writer.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+    writer.flush()?;
+    Ok(total)
+}
+
 /// Copy a raw-frame pipe while counting complete frames, so upscale-only
 /// mode (no bridge) still reports progress and logs every 30 frames.
 fn copy_frames_counted<R: io::Read, W: io::Write>(
@@ -960,7 +869,7 @@ fn copy_frames_counted<R: io::Read, W: io::Write>(
         if total_frames > 0.0 {
             emitter.progress(count as f64 / total_frames);
         }
-        if count % 30 == 0 {
+        if count.is_multiple_of(30) {
             let secs = started.elapsed().as_secs_f64().max(0.001);
             emitter.log(format!(
                 "[bridge] {count} frames, {:.4} fps",
@@ -978,7 +887,7 @@ fn spawn_stderr(child: &mut Child, emitter: Emitter, prefix: &str, total_frames:
         let prefix = prefix.to_string();
         thread::spawn(move || {
             let reader = BufReader::new(stderr);
-            for line in reader.lines().flatten() {
+            for line in reader.lines().map_while(Result::ok) {
                 let line = line.trim();
                 if prefix == "bridge" && line.starts_with("[bridge] ") && line.contains(" frames,") {
                     if let Some(n) = line
@@ -991,6 +900,12 @@ fn spawn_stderr(child: &mut Child, emitter: Emitter, prefix: &str, total_frames:
                             emitter.progress(n / total_frames);
                         }
                     }
+                }
+                // Benign container warning (e.g. MP4s with a dangling
+                // chapter track reference): not actionable, keep the
+                // GUI log clean.
+                if line.contains("Referenced QT chapter track not found") {
+                    continue;
                 }
                 let lower = line.to_lowercase();
                 let is_error = line.starts_with('[')
@@ -1208,7 +1123,7 @@ fn log_advanced_log(
     mode_label: &str,
 ) {
     let log = |s: String| emitter.log(format!("[advanced] {s}"));
-    let threads = std::thread::available_parallelism()
+    let _threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
     log("=== system ===".to_string());
@@ -1226,13 +1141,13 @@ fn log_advanced_log(
         #[cfg(windows)]
         {
             let cpu = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default();
-            log(format!("OS: Windows | CPU: {cpu} ({threads} threads)"));
+            log(format!("OS: Windows | CPU: {cpu} ({_threads} threads)"));
         }
         #[cfg(not(windows))]
         {
             log(format!(
                 "OS: {} | CPU: {} threads",
-                std::env::consts::OS, threads
+                std::env::consts::OS, _threads
             ));
         }
     }
@@ -1432,6 +1347,7 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
                 let file = fs::OpenOptions::new()
                     .create(true)
                     .write(true)
+                    .truncate(false)
                     .open(path)
                     .map_err(|e| format!("{}: {}", path.display(), e))?;
                 file.set_len(bytes).map_err(|e| format!("{}: {}", path.display(), e))
@@ -1507,18 +1423,30 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
         "--flow".into(), opts.flow.to_string(),
         "--multiplier".into(), opts.multiplier.to_string(),
         "--model".into(), opts.model.clone(),
-        "--bit-depth".into(), opts.bit_depth.clone(),
-        "--color-space".into(), opts.color_space.clone(),
-        "--transfer-function".into(), opts.transfer_function.clone(),
         // LSFG 4.0 has no performance mode.
         if opts.performance && !model_40 { "--performance".into() } else { "--no-performance".into() },
         if opts.fp16 { "--fp16".into() } else { "--no-fp16".into() },
     ];
+    // Color args exist only in newer bridges and only mean something
+    // for model 4.0. Sending them to a 3.1 run breaks older bridges
+    // ("Unknown argument: --bit-depth", issue #19), so only pass them
+    // when 4.0 is actually selected.
+    if model_40 {
+        bridge_args.push("--bit-depth".into());
+        bridge_args.push(opts.bit_depth.clone());
+        bridge_args.push("--color-space".into());
+        bridge_args.push(opts.color_space.clone());
+        bridge_args.push("--transfer-function".into());
+        bridge_args.push(opts.transfer_function.clone());
+    }
     if opts.big_pipes {
         bridge_args.push("--big-pipes".into());
     }
     if opts.scene_detect {
         bridge_args.push("--scene-detect".into());
+    }
+    if opts.advanced_log {
+        bridge_args.push("--advanced-log".into());
     }
     if !opts.gpu.is_empty() {
         bridge_args.push("--gpu".into());
@@ -1676,10 +1604,10 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
             spawn_stderr(&mut decode, emitter.clone(), "decode", total_frames);
             spawn_stderr(&mut bridge, emitter.clone(), "bridge", total_frames);
             spawn_stderr(&mut encode, emitter.clone(), "encode", total_frames);
-            let mut bout = bridge.stdout.take().unwrap();
-            let mut ein = encode.stdin.take().unwrap();
+            let mut bout = bridge.stdout.take().ok_or("bridge stdout missing")?;
+            let mut ein = encode.stdin.take().ok_or("encode stdin missing")?;
             let pipe = thread::spawn(move || {
-                let _ = io::copy(&mut bout, &mut ein);
+                let _ = copy_buffered(&mut bout, &mut ein);
             });
             let ds = decode.wait().map_err(|e| e.to_string())?;
             let bs = bridge.wait().map_err(|e| e.to_string())?;
@@ -1710,8 +1638,8 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
             register_pids(pids, &[&decode, &encode]);
             spawn_stderr(&mut decode, emitter.clone(), "decode", total_frames);
             spawn_stderr(&mut encode, emitter.clone(), "upscale", total_frames);
-            let mut dout = decode.stdout.take().unwrap();
-            let mut ein = encode.stdin.take().unwrap();
+            let mut dout = decode.stdout.take().ok_or("decode stdout missing")?;
+            let mut ein = encode.stdin.take().ok_or("encode stdin missing")?;
             let pipe_emitter = emitter.clone();
             let frame_bytes = (encode_w as usize)
                 .saturating_mul(encode_h as usize)
@@ -1752,22 +1680,22 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
         spawn_stderr(&mut bridge, emitter.clone(), "bridge", total_frames);
         spawn_stderr(&mut encode, emitter.clone(), "encode", total_frames);
 
-        let mut dout = decode.stdout.take().unwrap();
-        let mut bin = bridge.stdin.take().unwrap();
+        let mut dout = decode.stdout.take().ok_or("decode stdout missing")?;
+        let mut bin = bridge.stdin.take().ok_or("bridge stdin missing")?;
         let convert = pipe_format.convert;
         let pixels = interp_w as usize * interp_h as usize;
         let pipe1 = thread::spawn(move || {
             if convert == PipeConvert::None {
-                let _ = io::copy(&mut dout, &mut bin);
+                let _ = copy_buffered(&mut dout, &mut bin);
             } else {
                 let _ = copy_frames_pack(&mut dout, &mut bin, pixels, convert);
             }
         });
-        let mut bout = bridge.stdout.take().unwrap();
-        let mut ein = encode.stdin.take().unwrap();
+        let mut bout = bridge.stdout.take().ok_or("bridge stdout missing")?;
+        let mut ein = encode.stdin.take().ok_or("encode stdin missing")?;
         let pipe2 = thread::spawn(move || {
             if convert == PipeConvert::None {
-                let _ = io::copy(&mut bout, &mut ein);
+                let _ = copy_buffered(&mut bout, &mut ein);
             } else {
                 let _ = copy_frames_unpack(&mut bout, &mut ein, pixels, convert);
             }
@@ -1798,6 +1726,7 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     result
 }
 
+#[derive(Clone)]
 struct BenchOpts {
     input: String,
     dll: String,
@@ -1807,16 +1736,57 @@ struct BenchOpts {
     height: u32,
     fps: f64,
     multiplier: u32,
-    tier: String,
     model: String,
     bit_depth: String,
     color_space: String,
     transfer_function: String,
+    performance: bool,
+    fp16: bool,
+    vaapi: bool,
+    gpu_upscale: bool,
+    shm: bool,
+    sequential: bool,
+    low_mem: bool,
+    upscale: bool,
+    upscale_to: u32,
     seconds: f64,
 }
 
+fn wait_child_timeout(
+    child: &mut Child,
+    label: &str,
+    stop: &AtomicBool,
+) -> Result<std::process::ExitStatus, String> {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            return Err("cancelled".to_string());
+        }
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(s);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            return Err(format!("{label} timed out"));
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn clear_pids(pids: &Pids) {
+    if let Ok(mut guard) = pids.lock() {
+        guard.clear();
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // one param per trial dimension
 fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
-             index: usize) -> Result<BenchResult, String> {
+             performance: bool, gpu_upscale: bool, mode: BenchMode,
+             index: usize, pids: &Pids, stop: &Arc<AtomicBool>) -> Result<BenchResult, String> {
+    if stop.load(Ordering::SeqCst) {
+        return Err("cancelled".to_string());
+    }
     let ih = if height > 0 && height < opts.height {
         height - height % 2
     } else {
@@ -1828,10 +1798,25 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
         ((opts.width as f64 * ih as f64 / opts.height.max(1) as f64).round() as u32) / 2 * 2
     };
     let scaled = ih != opts.height;
+    // Encode target: source dims, or the user's Upscale-to size when
+    // upscale is selected, so bench encode timing matches real runs.
+    let (enc_w, enc_h) = if opts.upscale && opts.upscale_to > ih {
+        let uh = opts.upscale_to - opts.upscale_to % 2;
+        let uw = ((opts.width as f64 * uh as f64 / opts.height.max(1) as f64).round() as u32) / 2 * 2;
+        (uw, uh)
+    } else {
+        (opts.width, opts.height)
+    };
+    let enc_scaled = enc_w != iw || enc_h != ih;
     let out_fps = opts.fps * opts.multiplier as f64;
     let pipe_format = effective_pipe_format(&opts.model, &opts.bit_depth, true);
     let out = std::env::temp_dir().join(format!("lsfg-vfi-bench-{}-{index}.mp4", std::process::id()));
     let out_s = out.to_string_lossy().into_owned();
+    let shm_in = std::env::temp_dir().join(format!("lsfg-vfi-bench-{}-{index}-in.raw", std::process::id()));
+    let shm_out = std::env::temp_dir().join(format!("lsfg-vfi-bench-{}-{index}-out.raw", std::process::id()));
+    let shm_in_s = shm_in.to_string_lossy().into_owned();
+    let shm_out_s = shm_out.to_string_lossy().into_owned();
+    let frame_bytes = iw as usize * ih as usize * pipe_format.ffmpeg_bpp;
 
     let mut dargs: Vec<String> = vec![
         "-v".into(), "error".into(),
@@ -1844,46 +1829,65 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
             format!("scale={iw}:{ih}:flags={}", if ih <= 540 { "neighbor" } else { "bicubic" }),
         ]);
     }
+    // Decode always writes rawvideo to stdout; in SHM modes the bench
+    // redirects that stdout to the input file (the main pipeline's
+    // filename-output form would need -y and a second open of the file).
     dargs.extend(["-f".into(), "rawvideo".into(), "-pix_fmt".into(), pipe_format.ffmpeg_fmt.into(), "-".into()]);
 
-    let bargs: Vec<String> = vec![
+    let mut bargs: Vec<String> = vec![
         "--dll".into(), opts.dll.clone(),
         "--width".into(), iw.to_string(),
         "--height".into(), ih.to_string(),
         "--flow".into(), flow.to_string(),
         "--multiplier".into(), opts.multiplier.to_string(),
         "--model".into(), opts.model.clone(),
-        "--bit-depth".into(), opts.bit_depth.clone(),
-        "--color-space".into(), opts.color_space.clone(),
-        "--transfer-function".into(), opts.transfer_function.clone(),
-        // LSFG 4.0 has no performance mode.
-        if opts.model == "4.0" { "--no-performance".into() } else { "--performance".into() },
-        "--no-fp16".into(),
+        // LSFG 4.0 has no performance mode. Otherwise the trial's
+        // performance setting (swept in the Options phase) applies.
+        if opts.model == "4.0" || !performance { "--no-performance".into() } else { "--performance".into() },
+        // FP16 lives in Advanced/Experimental: not swept, but respect
+        // the user's current setting so the timing matches their runs.
+        if opts.fp16 { "--fp16".into() } else { "--no-fp16".into() },
+        // Note: no --advanced-log here — bench metrics parse the
+        // rounded Done/timing lines fine, and older bridges reject
+        // unknown arguments outright (issue #19).
     ];
+    if opts.model == "4.0" {
+        bargs.push("--bit-depth".into());
+        bargs.push(opts.bit_depth.clone());
+        bargs.push("--color-space".into());
+        bargs.push(opts.color_space.clone());
+        bargs.push("--transfer-function".into());
+        bargs.push(opts.transfer_function.clone());
+    }
 
     let mut eargs: Vec<String> = vec![
         "-v".into(), "error".into(),
+        // Progress on stderr: final block's speed/out_time give an
+        // encode-only throughput (see encode_fps below).
+        "-progress".into(), "pipe:2".into(), "-nostats".into(),
         "-f".into(), "rawvideo".into(), "-pix_fmt".into(), pipe_format.ffmpeg_fmt.into(),
         "-s".into(), format!("{iw}x{ih}"),
         "-r".into(), out_fps.to_string(),
-        "-i".into(), "-".into(),
+        "-i".into(), if mode == BenchMode::FullShm { shm_out_s.clone() } else { "-".into() },
     ];
     if cfg!(target_os = "macos") {
         eargs.extend([
             "-vf".into(),
-            if scaled {
-                format!("scale={}:{}:flags=lanczos,format=yuv420p", opts.width, opts.height)
+            if enc_scaled {
+                format!("scale={enc_w}:{enc_h}:flags=lanczos,format=yuv420p")
             } else {
                 "format=yuv420p".into()
             },
             "-c:v".into(), "h264_videotoolbox".into(),
             "-allow_sw".into(), "1".into(),
         ]);
-    } else if cfg!(windows) {
+    } else if cfg!(windows) || !opts.vaapi {
+        // Software encode when VA-API is off (or unavailable): respect
+        // the user's Options setting instead of forcing GPU encode.
         eargs.extend([
             "-vf".into(),
-            if scaled {
-                format!("scale={}:{}:flags=lanczos,format=yuv420p", opts.width, opts.height)
+            if enc_scaled {
+                format!("scale={enc_w}:{enc_h}:flags=lanczos,format=yuv420p")
             } else {
                 "format=yuv420p".into()
             },
@@ -1895,8 +1899,13 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
         eargs.extend([
             "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
             "-filter_hw_device".into(), "va".into(),
-            "-vf".into(), format!("{}format=nv12,hwupload",
-                if scaled { format!("scale={}:{}:flags=lanczos,", opts.width, opts.height) } else { String::new() }),
+            "-vf".into(), if gpu_upscale && enc_scaled {
+                format!("format=nv12,hwupload,scale_vaapi=w={enc_w}:h={enc_h}")
+            } else if enc_scaled {
+                format!("scale={enc_w}:{enc_h}:flags=lanczos,format=nv12,hwupload")
+            } else {
+                "format=nv12,hwupload".to_string()
+            },
             "-c:v".into(), "h264_vaapi".into(), "-qp".into(), "20".into(),
         ]);
         if low_mem {
@@ -1906,116 +1915,460 @@ fn bench_one(opts: &BenchOpts, height: u32, flow: f64, low_mem: bool,
     eargs.extend(["-y".into(), out_s]);
 
     let started = Instant::now();
-    let mut decode = command(&opts.ffmpeg).args(&dargs)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
-        .map_err(|e| format!("decode: {e}"))?;
-    let mut bridge = command(&opts.bridge).args(&bargs)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|e| format!("bridge: {e}"))?;
-    let mut encode = command(&opts.ffmpeg).args(&eargs)
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        .map_err(|e| format!("encode: {e}"))?;
-
-    let mut dout = decode.stdout.take().unwrap();
-    let mut bin = bridge.stdin.take().unwrap();
-    let convert = pipe_format.convert;
     let pixels = iw as usize * ih as usize;
-    let in_pipe = thread::spawn(move || {
-        if convert == PipeConvert::None {
-            let _ = io::copy(&mut dout, &mut bin);
-        } else {
-            let _ = copy_frames_pack(&mut dout, &mut bin, pixels, convert);
-        }
-    });
-    let mut bout = bridge.stdout.take().unwrap();
-    let mut ein = encode.stdin.take().unwrap();
-    let out_pipe = thread::spawn(move || {
-        if convert == PipeConvert::None {
-            let _ = io::copy(&mut bout, &mut ein);
-        } else {
-            let _ = copy_frames_unpack(&mut bout, &mut ein, pixels, convert);
-        }
-    });
-
-    let mut berr = bridge.stderr.take().unwrap();
-    let log_thread = thread::spawn(move || {
-        let mut log = String::new();
-        let _ = berr.read_to_string(&mut log);
-        log
-    });
-
-    let deadline = Instant::now() + Duration::from_secs(180);
-    let (ds, bs, es) = loop {
-        let ds = decode.try_wait().map_err(|e| e.to_string())?;
-        let bs = bridge.try_wait().map_err(|e| e.to_string())?;
-        let es = encode.try_wait().map_err(|e| e.to_string())?;
-        if let (Some(ds), Some(bs), Some(es)) = (ds, bs, es) {
-            break (ds, bs, es);
-        }
-        if es.is_some() {
-            let _ = decode.kill();
-            let _ = bridge.kill();
-            let _ = encode.kill();
-            let early = log_thread.join().unwrap_or_default();
-            return Err(format!(
-                "benchmark pipeline stopped early (decode {}, bridge {}, encode {}): {}",
-                ds.is_some(), bs.is_some(), es.is_some(), early.trim()
-            ));
-        }
-        if Instant::now() > deadline {
-            let _ = decode.kill();
-            let _ = bridge.kill();
-            let _ = encode.kill();
-            return Err(format!(
-                "benchmark pipeline timed out (decode {}, bridge {}, encode {})",
-                ds.is_some(), bs.is_some(), es.is_some()
-            ));
-        }
-        thread::sleep(Duration::from_millis(50));
+    let convert = pipe_format.convert;
+    let spawn_enc_log = |encode: &mut Child| {
+        encode.stderr.take().map(|mut serr| {
+            thread::spawn(move || {
+                let mut s = String::new();
+                let _ = serr.read_to_string(&mut s);
+                s
+            })
+        })
     };
-    let log = log_thread.join().unwrap_or_default();
-    let _ = in_pipe.join();
-    let _ = out_pipe.join();
+    let (ds, bs, es, log, enc_log) = if mode == BenchMode::Pipes {
+        let mut decode = command(&opts.ffmpeg).args(&dargs)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+            .map_err(|e| format!("decode: {e}"))?;
+        let mut bridge = command(&opts.bridge).args(&bargs)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+            .map_err(|e| format!("bridge: {e}"))?;
+        let mut encode = command(&opts.ffmpeg).args(&eargs)
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+            .map_err(|e| format!("encode: {e}"))?;
+        let enc_log_thread = spawn_enc_log(&mut encode);
+        register_pids(pids, &[&decode, &bridge, &encode]);
+
+        let mut dout = decode.stdout.take().ok_or("decode stdout missing")?;
+        let mut bin = bridge.stdin.take().ok_or("bridge stdin missing")?;
+        let in_pipe = thread::spawn(move || {
+            if convert == PipeConvert::None {
+                let _ = copy_buffered(&mut dout, &mut bin);
+            } else {
+                let _ = copy_frames_pack(&mut dout, &mut bin, pixels, convert);
+            }
+        });
+        let mut bout = bridge.stdout.take().ok_or("bridge stdout missing")?;
+        let mut ein = encode.stdin.take().ok_or("encode stdin missing")?;
+        let out_pipe = thread::spawn(move || {
+            if convert == PipeConvert::None {
+                let _ = copy_buffered(&mut bout, &mut ein);
+            } else {
+                let _ = copy_frames_unpack(&mut bout, &mut ein, pixels, convert);
+            }
+        });
+
+        let mut berr = bridge.stderr.take().ok_or("bridge stderr missing")?;
+        let log_thread = thread::spawn(move || {
+            let mut log = String::new();
+            let _ = berr.read_to_string(&mut log);
+            log
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let (ds, bs, es) = loop {
+            if stop.load(Ordering::SeqCst) {
+                let _ = decode.kill();
+                let _ = bridge.kill();
+                let _ = encode.kill();
+                clear_pids(pids);
+                return Err("cancelled".to_string());
+            }
+            let ds = decode.try_wait().map_err(|e| e.to_string())?;
+            let bs = bridge.try_wait().map_err(|e| e.to_string())?;
+            let es = encode.try_wait().map_err(|e| e.to_string())?;
+            if let (Some(ds), Some(bs), Some(es)) = (ds, bs, es) {
+                break (ds, bs, es);
+            }
+            if es.is_some() {
+                let _ = decode.kill();
+                let _ = bridge.kill();
+                let _ = encode.kill();
+                let early = log_thread.join().unwrap_or_default();
+                return Err(format!(
+                    "benchmark pipeline stopped early (decode {}, bridge {}, encode {}): {}",
+                    ds.is_some(), bs.is_some(), es.is_some(), early.trim()
+                ));
+            }
+            if Instant::now() > deadline {
+                let _ = decode.kill();
+                let _ = bridge.kill();
+                let _ = encode.kill();
+                return Err(format!(
+                    "benchmark pipeline timed out (decode {}, bridge {}, encode {})",
+                    ds.is_some(), bs.is_some(), es.is_some()
+                ));
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        let log = log_thread.join().unwrap_or_default();
+        let enc_log = enc_log_thread
+            .map(|t| t.join().unwrap_or_default())
+            .unwrap_or_default();
+        let _ = in_pipe.join();
+        let _ = out_pipe.join();
+        (ds, bs, es, log, enc_log)
+    } else {
+        // SHM modes: decode to the input file first (like the main
+        // pipeline), then run the bridge from it. Plain RGBA only —
+        // callers never select these modes for 10/16-bit pipe formats.
+        let shm_file = fs::File::create(&shm_in)
+            .map_err(|e| format!("shm input create: {e}"))?;
+        let mut decode = command(&opts.ffmpeg).args(&dargs)
+            .stdin(Stdio::null()).stdout(Stdio::from(shm_file)).stderr(Stdio::null()).spawn()
+            .map_err(|e| format!("decode: {e}"))?;
+        register_pids(pids, &[&decode]);
+        let ds0 = wait_child_timeout(&mut decode, "decode", stop)?;
+        let nframes = fs::metadata(&shm_in)
+            .map(|m| m.len() / frame_bytes.max(1) as u64)
+            .unwrap_or(0);
+        if nframes == 0 {
+            let _ = fs::remove_file(&shm_in);
+            return Err("benchmark decode produced no frames for shm mode".to_string());
+        }
+        bargs.push("--shm-in".into());
+        bargs.push(shm_in_s.clone());
+        bargs.push("--frame-count".into());
+        bargs.push(nframes.to_string());
+        if mode == BenchMode::FullShm {
+            bargs.push("--shm-out".into());
+            bargs.push(shm_out_s.clone());
+            let mut bridge = command(&opts.bridge).args(&bargs)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+                .map_err(|e| format!("bridge: {e}"))?;
+            let mut berr = bridge.stderr.take().ok_or("bridge stderr missing")?;
+            let log_thread = thread::spawn(move || {
+                let mut s = String::new();
+                let _ = berr.read_to_string(&mut s);
+                s
+            });
+            register_pids(pids, &[&bridge]);
+            let bs0 = wait_child_timeout(&mut bridge, "bridge", stop)?;
+            let log = log_thread.join().unwrap_or_default();
+            let mut encode = command(&opts.ffmpeg).args(&eargs)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+                .map_err(|e| format!("encode: {e}"))?;
+            let enc_log_thread = spawn_enc_log(&mut encode);
+            register_pids(pids, &[&encode]);
+            let es0 = wait_child_timeout(&mut encode, "encode", stop)?;
+            let enc_log = enc_log_thread
+                .map(|t| t.join().unwrap_or_default())
+                .unwrap_or_default();
+            (ds0, bs0, es0, log, enc_log)
+        } else {
+            let mut bridge = command(&opts.bridge).args(&bargs)
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+                .map_err(|e| format!("bridge: {e}"))?;
+            let mut encode = command(&opts.ffmpeg).args(&eargs)
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+                .map_err(|e| format!("encode: {e}"))?;
+            let enc_log_thread = spawn_enc_log(&mut encode);
+            let mut berr = bridge.stderr.take().ok_or("bridge stderr missing")?;
+            let log_thread = thread::spawn(move || {
+                let mut s = String::new();
+                let _ = berr.read_to_string(&mut s);
+                s
+            });
+            let mut bout = bridge.stdout.take().ok_or("bridge stdout missing")?;
+            let mut ein = encode.stdin.take().ok_or("encode stdin missing")?;
+            let out_pipe = thread::spawn(move || {
+                let _ = copy_buffered(&mut bout, &mut ein);
+            });
+            register_pids(pids, &[&bridge, &encode]);
+            let bs0 = wait_child_timeout(&mut bridge, "bridge", stop)?;
+            let es0 = wait_child_timeout(&mut encode, "encode", stop)?;
+            let _ = out_pipe.join();
+            let log = log_thread.join().unwrap_or_default();
+            let enc_log = enc_log_thread
+                .map(|t| t.join().unwrap_or_default())
+                .unwrap_or_default();
+            (ds0, bs0, es0, log, enc_log)
+        }
+    };
     let secs = started.elapsed().as_secs_f64().max(0.001);
     let _ = fs::remove_file(&out);
+    let _ = fs::remove_file(&shm_in);
+    let _ = fs::remove_file(&shm_out);
     if !ds.success() || !bs.success() || !es.success() {
         return Err(format!(
             "benchmark pipeline failed (decode {ds}, bridge {bs}, encode {es}): {}",
             log.trim()
         ));
     }
-    let out_frames = log.lines().find_map(|l| {
-        if l.contains("Done:") && l.contains("output frames") {
-            l.split(", ").nth(1)
+    // Prefer the bridge's own numbers over wall-clock: its "Done" line
+    // excludes process spawn / Vulkan init, and its [timing] line reports
+    // generation time per generated frame — the quantity the sweep is
+    // actually choosing settings for. Wall-clock (decode+encode+spawn
+    // included) is only a fallback.
+    let mut out_frames: Option<u64> = None;
+    let mut bridge_secs: Option<f64> = None;
+    let mut generate_ms: Option<f64> = None;
+    for line in log.lines() {
+        if line.contains("Done:") && line.contains("output frames") {
+            out_frames = line
+                .split(", ")
+                .nth(1)
                 .and_then(|s| s.split_whitespace().next())
                 .and_then(|s| s.parse::<u64>().ok())
-        } else {
-            None
+                .or(out_frames);
+            if let Some(pos) = line.rfind("output frames in ") {
+                bridge_secs = line[pos + "output frames in ".len()..]
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .or(bridge_secs);
+            }
         }
-    }).unwrap_or_else(|| (opts.fps * opts.seconds * opts.multiplier as f64).round() as u64);
+        if line.contains("[timing]") {
+            if let Some(pos) = line.find("generate ") {
+                if let Some(v) = line[pos + "generate ".len()..]
+                    .split('m')
+                    .next()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                {
+                    generate_ms = Some(v);
+                }
+            }
+        }
+    }
+    let out_frames = out_frames
+        .unwrap_or_else(|| (opts.fps * opts.seconds * opts.multiplier as f64).round() as u64);
+    let fps = match bridge_secs {
+        Some(s) if s > 0.0 => out_frames as f64 / s,
+        _ => out_frames as f64 / secs,
+    };
+    // Encode-only throughput from ffmpeg's final progress block:
+    // encode wall time = media time / speed. 0.0 if unreported.
+    let mut encode_fps = 0.0f64;
+    {
+        let mut speed: Option<f64> = None;
+        let mut out_time_ms: Option<f64> = None;
+        for line in enc_log.lines() {
+            if let Some(v) = line.strip_prefix("speed=") {
+                speed = v.trim_end_matches('x').trim().parse::<f64>().ok().or(speed);
+            } else if let Some(v) = line.strip_prefix("out_time_ms=") {
+                out_time_ms = v.trim().parse::<f64>().ok().or(out_time_ms);
+            }
+        }
+        if let (Some(sp), Some(ms)) = (speed, out_time_ms) {
+            if sp > 0.0 && ms > 0.0 {
+                let encode_wall = (ms / 1_000_000.0) / sp;
+                if encode_wall > 0.0 {
+                    encode_fps = out_frames as f64 / encode_wall;
+                }
+            }
+        }
+    }
+    clear_pids(pids);
     Ok(BenchResult {
         height,
         flow,
         low_mem,
-        seconds: secs,
-        fps: out_frames as f64 / secs,
-        out_frames,
+        fps,
+        generate_ms: generate_ms.unwrap_or(0.0),
+        performance,
+        encode_fps,
+        gpu_upscale,
+        shm: mode != BenchMode::Pipes,
+        mode,
+        wall_fps: out_frames as f64 / secs,
     })
 }
 
-pub fn run_benchmark(opts: RunOptions, tier: String, emitter: Emitter) {
+/// Upscale-only mode (Interpolate off): there is no generation stage,
+/// so bench the decode -> upscale -> encode pipe directly and pick the
+/// faster GPU-upscale setting. The interpolation sweep would otherwise
+/// silently benchmark a mode the user is not running.
+fn bench_upscale_only(
+    opts: &RunOptions,
+    emitter: &Emitter,
+    pids: &Pids,
+    stop: &Arc<AtomicBool>,
+) -> Result<Vec<BenchResult>, String> {
+    let (uw, uh) = if opts.upscale && opts.upscale_to > opts.height {
+        let uh = opts.upscale_to - opts.upscale_to % 2;
+        let uw = ((opts.width as f64 * uh as f64 / opts.height.max(1) as f64).round() as u32) / 2 * 2;
+        (uw, uh)
+    } else {
+        (opts.width, opts.height)
+    };
+    let seconds = 3.0f64;
+    let expected_frames = (opts.fps * seconds).round() as u64;
+    let mut trials: Vec<bool> = vec![opts.gpu_upscale];
+    if opts.vaapi && cfg!(target_os = "linux") {
+        trials.push(!opts.gpu_upscale);
+    }
+    let mut best: Option<BenchResult> = None;
+    for (i, gpu_upscale) in trials.iter().enumerate() {
+        if stop.load(Ordering::SeqCst) {
+            clear_pids(pids);
+            return Err("cancelled".to_string());
+        }
+        let gpu_upscale = *gpu_upscale;
+        let out = std::env::temp_dir()
+            .join(format!("lsfg-vfi-bench-upscale-{}-{i}.mp4", std::process::id()));
+        let out_s = out.to_string_lossy().into_owned();
+        let dargs: Vec<String> = vec![
+            "-v".into(), "error".into(),
+            "-t".into(), seconds.to_string(),
+            "-i".into(), opts.input.clone(),
+            "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(), "-".into(),
+        ];
+        let mut eargs: Vec<String> = vec![
+            "-v".into(), "error".into(),
+            "-progress".into(), "pipe:2".into(), "-nostats".into(),
+        ];
+        if opts.vaapi && !cfg!(target_os = "macos") && !cfg!(windows) {
+            eargs.extend([
+                "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
+                "-filter_hw_device".into(), "va".into(),
+            ]);
+        }
+        eargs.extend([
+            "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
+            "-s".into(), format!("{}x{}", opts.width, opts.height),
+            "-r".into(), opts.fps.to_string(),
+            "-i".into(), "-".into(),
+        ]);
+        let enc_scaled = uw != opts.width || uh != opts.height;
+        if opts.vaapi && cfg!(target_os = "linux") {
+            let filter = if gpu_upscale && enc_scaled {
+                format!("format=nv12,hwupload,scale_vaapi=w={uw}:h={uh}")
+            } else if enc_scaled {
+                format!("scale={uw}:{uh}:flags=lanczos,format=nv12,hwupload")
+            } else {
+                "format=nv12,hwupload".to_string()
+            };
+            eargs.extend(["-vf".into(), filter, "-c:v".into(), "h264_vaapi".into(), "-qp".into(), "20".into()]);
+            if opts.low_mem {
+                eargs.extend(["-low_power".into(), "1".into()]);
+            }
+        } else if cfg!(target_os = "macos") {
+            let filter = if enc_scaled {
+                format!("scale={uw}:{uh}:flags=lanczos,format=yuv420p")
+            } else {
+                "format=yuv420p".to_string()
+            };
+            eargs.extend(["-vf".into(), filter, "-c:v".into(), "h264_videotoolbox".into(), "-allow_sw".into(), "1".into()]);
+        } else {
+            let filter = if enc_scaled {
+                format!("scale={uw}:{uh}:flags=lanczos,format=yuv420p")
+            } else {
+                "format=yuv420p".to_string()
+            };
+            eargs.extend(["-vf".into(), filter, "-c:v".into(), "libx264".into(), "-preset".into(), "ultrafast".into(), "-crf".into(), "18".into()]);
+        }
+        eargs.extend(["-y".into(), out_s]);
+
+        let started = Instant::now();
+        let mut decode = command(&opts.ffmpeg).args(&dargs)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+            .map_err(|e| format!("decode: {e}"))?;
+        let mut encode = command(&opts.ffmpeg).args(&eargs)
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+            .map_err(|e| format!("encode: {e}"))?;
+        let enc_log_thread = encode.stderr.take().map(|mut serr| {
+            thread::spawn(move || {
+                let mut s = String::new();
+                let _ = serr.read_to_string(&mut s);
+                s
+            })
+        });
+        register_pids(pids, &[&decode, &encode]);
+        let mut dout = decode.stdout.take().ok_or("decode stdout missing")?;
+        let mut ein = encode.stdin.take().ok_or("encode stdin missing")?;
+        let frame_bytes = opts.width as usize * opts.height as usize * 4;
+        let pipe_emitter = emitter.clone();
+        let total = seconds * opts.fps;
+        let pipe = thread::spawn(move || {
+            copy_frames_counted(&mut dout, &mut ein, frame_bytes, &pipe_emitter, total, "upscale")
+        });
+        let ds = decode.wait().map_err(|e| e.to_string())?;
+        let es = encode.wait().map_err(|e| e.to_string())?;
+        let pipe_result = pipe.join().unwrap_or_else(|_| Err("upscale pipe thread panicked".to_string()));
+        let enc_log = enc_log_thread
+            .map(|t| t.join().unwrap_or_default())
+            .unwrap_or_default();
+        let secs = started.elapsed().as_secs_f64().max(0.001);
+        let _ = fs::remove_file(&out);
+        clear_pids(pids);
+        if stop.load(Ordering::SeqCst) {
+            return Err("cancelled".to_string());
+        }
+        if let Err(e) = pipe_result {
+            emitter.log(format!("[bench] upscale-only gpuUp={} FAILED ({e}); continuing", if gpu_upscale { "on" } else { "off" }));
+            continue;
+        }
+        if !ds.success() || !es.success() {
+            emitter.log(format!("[bench] upscale-only gpuUp={} FAILED (decode {ds}, encode {es}); continuing", if gpu_upscale { "on" } else { "off" }));
+            continue;
+        }
+        let wall_fps = expected_frames as f64 / secs;
+        let mut encode_fps = 0.0f64;
+        {
+            let mut speed: Option<f64> = None;
+            let mut out_time_ms: Option<f64> = None;
+            for line in enc_log.lines() {
+                if let Some(v) = line.strip_prefix("speed=") {
+                    speed = v.trim_end_matches('x').trim().parse::<f64>().ok().or(speed);
+                } else if let Some(v) = line.strip_prefix("out_time_ms=") {
+                    out_time_ms = v.trim().parse::<f64>().ok().or(out_time_ms);
+                }
+            }
+            if let (Some(sp), Some(ms)) = (speed, out_time_ms) {
+                if sp > 0.0 && ms > 0.0 {
+                    let encode_wall = (ms / 1_000_000.0) / sp;
+                    if encode_wall > 0.0 {
+                        encode_fps = expected_frames as f64 / encode_wall;
+                    }
+                }
+            }
+        }
+        emitter.log(format!(
+            "[bench] upscale-only gpuUp={} -> {:.1} fps wall (enc {:.1} fps, target {}x{})",
+            if gpu_upscale { "on" } else { "off" }, wall_fps, encode_fps, uw, uh
+        ));
+        let r = BenchResult {
+            height: 0,
+            flow: opts.flow as f64,
+            low_mem: opts.low_mem,
+            fps: wall_fps,
+            generate_ms: 0.0,
+            performance: opts.performance,
+            encode_fps,
+            gpu_upscale,
+            shm: false,
+            mode: BenchMode::Pipes,
+            wall_fps,
+        };
+        if best.as_ref().map(|b| r.wall_fps > b.wall_fps).unwrap_or(true) {
+            best = Some(r);
+        }
+    }
+    match best {
+        Some(r) => Ok(vec![r]),
+        None => Err("upscale-only benchmark failed (all trials)".into()),
+    }
+}
+
+pub fn run_benchmark(opts: RunOptions, tier: String, emitter: Emitter, pids: Pids, stop: Arc<AtomicBool>) {
     let result = (|| -> Result<Vec<BenchResult>, String> {
-        for (name, path) in [
-            ("input", opts.input.as_str()),
-            ("DLL", opts.dll.as_str()),
-            ("bridge", opts.bridge.as_str()),
-        ] {
+        let mut required = vec![("input", opts.input.as_str())];
+        if opts.interpolate {
+            required.push(("DLL", opts.dll.as_str()));
+            required.push(("bridge", opts.bridge.as_str()));
+        }
+        for (name, path) in required {
             if !exists(path) {
                 return Err(format!("{name} not found: {path}"));
             }
         }
         if opts.width == 0 || opts.height == 0 || opts.fps <= 0.0 {
             return Err("probe the video first".into());
+        }
+        if !opts.interpolate {
+            emitter.log("[bench] Interpolate is off: benchmarking upscale-only mode".to_string());
+            return bench_upscale_only(&opts, &emitter, &pids, &stop);
         }
         let bo = BenchOpts {
             input: opts.input.clone(),
@@ -2026,67 +2379,294 @@ pub fn run_benchmark(opts: RunOptions, tier: String, emitter: Emitter) {
             height: opts.height,
             fps: opts.fps,
             multiplier: opts.multiplier,
-            tier: tier.clone(),
             model: opts.model.clone(),
             bit_depth: opts.bit_depth.clone(),
             color_space: opts.color_space.clone(),
             transfer_function: opts.transfer_function.clone(),
+            performance: opts.performance,
+            fp16: opts.fp16,
+            vaapi: opts.vaapi,
+            gpu_upscale: opts.gpu_upscale,
+            shm: opts.shm,
+            sequential: opts.sequential,
+            // LowMem is not swept: on Linux it is effectively always on
+            // (see run_options), so bench at the user's effective value.
+            low_mem: opts.low_mem,
+            upscale: opts.upscale,
+            upscale_to: opts.upscale_to,
             seconds: 3.0,
         };
-        let (min_flow, min_height, full_only) = match tier.as_str() {
-            "speed" => (0.25f64, 480u32, false),
-            "quality" => (0.75f64, opts.height, true),
-            _ => (0.50f64, 540u32, false),
+        // Base pipeline mode for the grid: respect the user's SHM /
+        // sequential settings (plain formats only, like the main
+        // pipeline). Flip trials below vary it at the fastest config.
+        let base_mode = if !effective_pipe_format(&bo.model, &bo.bit_depth, true).is_plain_rgba() {
+            BenchMode::Pipes
+        } else if bo.sequential {
+            BenchMode::FullShm
+        } else if bo.shm {
+            BenchMode::InputShm
+        } else {
+            BenchMode::Pipes
+        };
+        // Tier selection is relative to measured performance, not fixed
+        // resolution/flow floors (which were tuned for a weak iGPU):
+        // a config "meets realtime" if its measured output fps reaches
+        // the required fps (source fps x multiplier). Auto/quality
+        // then pick the highest-quality config that meets realtime, so
+        // stronger GPUs keep full resolution/high flow automatically.
+        let target_fps = opts.fps * opts.multiplier as f64;
+        // Performance mode trades quality for speed, so the quality
+        // tier must never run (or apply) it, whatever the checkbox says.
+        let sweep_performance = tier.as_str() != "quality" && bo.performance;
+        // Warmup: first bridge start eats shader/context setup that would
+        // otherwise be charged to whichever combo runs first. Discarded.
+        emitter.log("[bench] warmup (discarded)...".to_string());
+        {
+            let mut warm = bo.clone();
+            warm.seconds = 1.0;
+            match bench_one(&warm, 480, 0.5, warm.low_mem, warm.performance, warm.gpu_upscale, base_mode, 9999, &pids, &stop) {
+                Ok(_) => emitter.log("[bench] warmup done".to_string()),
+                Err(e) => emitter.log(format!("[bench] warmup failed ({e}); continuing")),
+            }
+        }
+        // Dedupe heights that resolve to the same process height for this
+        // source (e.g. 720 and full on a 720p video are the same trial).
+        let mut heights: Vec<u32> = Vec::new();
+        let mut seen_ih: Vec<u32> = Vec::new();
+        for h in [480u32, 540, 720, 0] {
+            let ih = if h > 0 && h < opts.height { h - h % 2 } else { opts.height };
+            if !seen_ih.contains(&ih) {
+                seen_ih.push(ih);
+                heights.push(if ih == opts.height { 0 } else { h });
+            }
+        }
+        let flows = [0.25f64, 0.5, 0.75, 1.0];
+        // Planned trials: sweep + perf flip + gpu-upscale/shm flips + re-checks (up to 4).
+        let total_trials = (heights.len() * flows.len() + 7) as f64;
+        let mut done_trials = 0usize;
+        let mut report = |emitter: &Emitter| {
+            done_trials += 1;
+            emitter.progress(done_trials as f64 / total_trials);
+        };
+        let label = |r: &BenchResult| {
+            format!(
+                "[bench] {}p flow={} lowMem={} perf={} gpuUp={} shm={} -> {:.1} fps (gen {:.1} ms, enc {:.1} fps)",
+                if r.height == 0 { "full".to_string() } else { r.height.to_string() },
+                r.flow,
+                if r.low_mem { "on" } else { "off" },
+                if r.performance { "on" } else { "off" },
+                if r.gpu_upscale { "on" } else { "off" },
+                if r.shm { "on" } else { "off" },
+                r.fps,
+                r.generate_ms,
+                r.encode_fps
+            )
         };
         let mut results: Vec<BenchResult> = Vec::new();
         let mut index = 0usize;
-        for height in [480u32, 540, 720, 0] {
-            for flow in [0.25f64, 0.5, 0.75, 1.0] {
-                let r = bench_one(&bo, height, flow, false, index)?;
-                emitter.log(format!(
-                    "[bench] {}p flow={} lowMem={} -> {:.1} fps",
-                    if r.height == 0 { "full".to_string() } else { r.height.to_string() },
-                    r.flow,
-                    if r.low_mem { "on" } else { "off" },
-                    r.fps
-                ));
-                results.push(r);
+        for height in &heights {
+            for flow in flows {
+                if stop.load(Ordering::SeqCst) {
+                    return Err("cancelled".to_string());
+                }
+                match bench_one(&bo, *height, flow, bo.low_mem, sweep_performance, bo.gpu_upscale, base_mode, index, &pids, &stop) {
+                    Ok(r) => {
+                        emitter.log(label(&r));
+                        results.push(r);
+                    }
+                    Err(e) => emitter.log(format!(
+                        "[bench] {}p flow={} FAILED ({e}); continuing",
+                        if *height == 0 { "full".to_string() } else { height.to_string() },
+                        flow
+                    )),
+                }
+                report(&emitter);
                 index += 1;
             }
         }
-        let mut top = results.clone();
-        top.sort_by(|a, b| b.fps.partial_cmp(&a.fps).unwrap_or(std::cmp::Ordering::Equal));
-        for r in top.into_iter().take(4) {
-            let r2 = bench_one(&bo, r.height, r.flow, true, index)?;
-            emitter.log(format!(
-                "[bench] {}p flow={} lowMem=on -> {:.1} fps",
-                if r2.height == 0 { "full".to_string() } else { r2.height.to_string() },
-                r2.flow,
-                r2.fps
-            ));
-            results.push(r2);
-            index += 1;
+        // Options phase: Performance mode is the one main-section
+        // performance toggle (Options card) not covered by the grid
+        // above. Try the opposite setting at the fastest measured
+        // config so far (3.1 only; 4.0 has no performance mode).
+        // Preference settings (multiplier, model, color, upscale,
+        // audio, scene-detect, SHM, preview) and the Advanced card
+        // (FP16, GPU decode, big pipes, custom GPU) are not swept.
+        if bo.model != "4.0" && tier.as_str() != "quality" {
+            if let Some(fastest) = results
+                .iter()
+                .max_by(|a, b| a.fps.partial_cmp(&b.fps).unwrap_or(std::cmp::Ordering::Equal))
+                .cloned()
+            {
+                let alt = !fastest.performance;
+                if stop.load(Ordering::SeqCst) {
+                    return Err("cancelled".to_string());
+                }
+                match bench_one(&bo, fastest.height, fastest.flow, fastest.low_mem, alt, fastest.gpu_upscale, fastest.mode, index, &pids, &stop) {
+                    Ok(r2) => {
+                        emitter.log(label(&r2));
+                        results.push(r2);
+                    }
+                    Err(e) => emitter.log(format!(
+                        "[bench] performance={} trial FAILED ({e}); continuing",
+                        if alt { "on" } else { "off" }
+                    )),
+                }
+                report(&emitter);
+                index += 1;
+            }
         }
+        // Options phase 2: flip GPU upscale and shared-memory mode at
+        // the fastest measured config. GPU upscale only affects the
+        // encode stage (judged via wall/encode fps in the pick
+        // tiebreaks); SHM affects decode/bridge overlap (wall fps).
+        // Sequential full-SHM is a deliberate user choice, not flipped.
+        if let Some(fastest) = results
+            .iter()
+            .max_by(|a, b| a.fps.partial_cmp(&b.fps).unwrap_or(std::cmp::Ordering::Equal))
+            .cloned()
+        {
+            let bo_enc_h = if bo.upscale && bo.upscale_to > 0 { bo.upscale_to } else { bo.height };
+            let fastest_ih = if fastest.height == 0 { bo.height } else { fastest.height };
+            let scaled = bo_enc_h > fastest_ih;
+            if bo.vaapi && cfg!(target_os = "linux") && scaled {
+                let alt_gpu = !fastest.gpu_upscale;
+                if stop.load(Ordering::SeqCst) {
+                    return Err("cancelled".to_string());
+                }
+                match bench_one(&bo, fastest.height, fastest.flow, fastest.low_mem,
+                                fastest.performance, alt_gpu, fastest.mode, index, &pids, &stop) {
+                    Ok(r2) => {
+                        emitter.log(label(&r2));
+                        results.push(r2);
+                    }
+                    Err(e) => emitter.log(format!(
+                        "[bench] gpu-upscale={} trial FAILED ({e}); continuing",
+                        if alt_gpu { "on" } else { "off" }
+                    )),
+                }
+                report(&emitter);
+                index += 1;
+            }
+            if effective_pipe_format(&bo.model, &bo.bit_depth, true).is_plain_rgba()
+                && base_mode != BenchMode::FullShm
+            {
+                let alt_mode = if fastest.mode == BenchMode::InputShm {
+                    BenchMode::Pipes
+                } else {
+                    BenchMode::InputShm
+                };
+                if stop.load(Ordering::SeqCst) {
+                    return Err("cancelled".to_string());
+                }
+                match bench_one(&bo, fastest.height, fastest.flow, fastest.low_mem,
+                                fastest.performance, fastest.gpu_upscale, alt_mode, index, &pids, &stop) {
+                    Ok(r2) => {
+                        emitter.log(label(&r2));
+                        results.push(r2);
+                    }
+                    Err(e) => emitter.log(format!(
+                        "[bench] shm trial ({alt_mode:?}) FAILED ({e}); continuing"
+                    )),
+                }
+                report(&emitter);
+                index += 1;
+            }
+        }
+        // Quality tier still restricts to full resolution at high flow;
+        // speed/auto consider every measured config and let the
+        // realtime-relative pick below decide.
         let mut eligible: Vec<BenchResult> = results
             .into_iter()
-            .filter(|r| {
-                r.flow >= min_flow
-                    && if full_only {
-                        r.height == 0
-                    } else {
-                        r.height == 0 || r.height >= min_height
-                    }
-            })
+            .filter(|r| tier.as_str() != "quality" || (r.height == 0 && r.flow >= 0.75))
             .collect();
-        eligible.sort_by(|a, b| b.fps.partial_cmp(&a.fps).unwrap_or(std::cmp::Ordering::Equal));
         if eligible.is_empty() {
             return Err("no config met this quality floor".into());
         }
-        eligible.truncate(8);
-        Ok(eligible)
+        let eff_height = |r: &BenchResult| if r.height == 0 { opts.height } else { r.height };
+        // Index of the tier's pick: fastest for speed; highest quality
+        // (effective height, then flow) among realtime-meeting configs
+        // for auto/quality; fastest overall if none meet realtime.
+        let pick_best = |pool: &[BenchResult]| -> usize {
+            let fastest = pool
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.fps.partial_cmp(&b.1.fps).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            if tier.as_str() == "speed" {
+                return fastest;
+            }
+            let quality_pick = pool
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.fps >= target_fps)
+                .max_by(|a, b| {
+                    // Height, then flow, then prefer performance-off
+                    // (higher quality) on ties, then raw fps.
+                    (eff_height(a.1), (a.1.flow * 100.0) as u32, !a.1.performance)
+                        .cmp(&(eff_height(b.1), (b.1.flow * 100.0) as u32, !b.1.performance))
+                        // Same quality settings: the variant with the
+                        // better whole-pipeline wall throughput wins
+                        // (this is what GPU-upscale/SHM flips affect).
+                        .then_with(|| a.1.wall_fps.partial_cmp(&b.1.wall_fps).unwrap_or(std::cmp::Ordering::Equal))
+                        .then_with(|| a.1.fps.partial_cmp(&b.1.fps).unwrap_or(std::cmp::Ordering::Equal))
+                })
+                .map(|(i, _)| i);
+            quality_pick.unwrap_or(fastest)
+        };
+        // Re-check candidates once more and average the two runs, so a
+        // single noisy trial (thermal, background load) can't win:
+        // the top 3 by fps plus the pick they would currently produce.
+        let mut by_fps: Vec<usize> = (0..eligible.len()).collect();
+        by_fps.sort_by(|&a, &b| {
+            eligible[b].fps.partial_cmp(&eligible[a].fps).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut recheck: Vec<usize> = by_fps.into_iter().take(3).collect();
+        let pick = pick_best(&eligible);
+        if !recheck.contains(&pick) {
+            recheck.push(pick);
+        }
+        for i in recheck {
+            let (h, f, lm) = (eligible[i].height, eligible[i].flow, eligible[i].low_mem);
+            if stop.load(Ordering::SeqCst) {
+                return Err("cancelled".to_string());
+            }
+            match bench_one(&bo, h, f, lm, eligible[i].performance, eligible[i].gpu_upscale, eligible[i].mode, index, &pids, &stop) {
+                Ok(r2) => {
+                    eligible[i].fps = (eligible[i].fps + r2.fps) / 2.0;
+                    eligible[i].generate_ms = (eligible[i].generate_ms + r2.generate_ms) / 2.0;
+                    eligible[i].encode_fps = (eligible[i].encode_fps + r2.encode_fps) / 2.0;
+                    eligible[i].wall_fps = (eligible[i].wall_fps + r2.wall_fps) / 2.0;
+                    emitter.log(format!(
+                        "[bench] re-check {}p flow={} lowMem={} -> {:.1} fps (avg {:.1})",
+                        if h == 0 { "full".to_string() } else { h.to_string() },
+                        f,
+                        if lm { "on" } else { "off" },
+                        r2.fps,
+                        eligible[i].fps
+                    ));
+                }
+                Err(e) => emitter.log(format!("[bench] re-check failed ({e}); keeping first run")),
+            }
+            report(&emitter);
+            index += 1;
+        }
+        // Best pick first (the UI applies rows[0]), rest by fps desc.
+        let best_idx = pick_best(&eligible);
+        let best = eligible.remove(best_idx);
+        eligible.sort_by(|a, b| b.fps.partial_cmp(&a.fps).unwrap_or(std::cmp::Ordering::Equal));
+        let mut ranked = vec![best];
+        ranked.extend(eligible);
+        ranked.truncate(8);
+        Ok(ranked)
     })();
+    clear_pids(&pids);
     match result {
         Ok(rows) => emitter.emit(JobEvent::BenchDone(rows)),
+        Err(e) if e == "cancelled" => {
+            emitter.log("[bench] stopped by user".to_string());
+            emitter.emit(JobEvent::Failed("benchmark stopped".to_string()));
+        }
         Err(e) => emitter.emit(JobEvent::Failed(format!("benchmark: {e}"))),
     }
 }

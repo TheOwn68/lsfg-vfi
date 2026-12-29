@@ -17,7 +17,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -85,6 +87,7 @@ struct Options {
     bool performance = true;
     bool fp16 = false;
     bool sceneDetect = false;
+    bool advancedLog = false;
 };
 
 [[noreturn]] void fail(const std::string& message) {
@@ -173,6 +176,7 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--fp16") opts.fp16 = true;
         else if (arg == "--no-fp16") opts.fp16 = false;
         else if (arg == "--scene-detect") opts.sceneDetect = true;
+        else if (arg == "--advanced-log") opts.advancedLog = true;
         else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: bridge --dll PATH --width W --height H [options]\n"
                       << "  --gpu NAME           Vulkan device name/PCI id\n"
@@ -186,7 +190,8 @@ Options parseArgs(int argc, char** argv) {
                       << "  --performance        Performance mode (default on; not available in 4.0)\n"
                       << "  --no-performance     Disable performance mode\n"
                       << "  --fp16 / --no-fp16   FP16 shaders (default off)\n"
-                      << "  --scene-detect       Hold frames across scene cuts (no ghosting)\n";
+                      << "  --scene-detect       Hold frames across scene cuts (no ghosting)\n"
+                      << "  --advanced-log       Full-precision fps/timing numbers in logs\n";
             std::exit(EXIT_SUCCESS);
         } else {
             fail("Unknown argument: " + arg);
@@ -204,7 +209,8 @@ static bool gHostImageCopy{false};
 
 vk::UniqueDevice createDevice(
     vk::detail::DispatchLoaderDynamic& dld,
-    const vk::PhysicalDevice& physdev
+    const vk::PhysicalDevice& physdev,
+    bool advancedLog
 ) {
 #ifdef _WIN32
     constexpr std::array<const char*, 2> wanted{
@@ -226,13 +232,13 @@ vk::UniqueDevice createDevice(
                 return std::string(p.extensionName.data()) == name;
             })};
         if (present) extensions.push_back(name);
-        else std::cerr << "[bridge] missing device extension: " << name << "\n";
+        else if (advancedLog) std::cerr << "[bridge] missing device extension: " << name << "\n";
     }
     // hostImageCopy is a Vulkan 1.4 feature. Older drivers (e.g. the Windows
     // UHD 620 at 1.3.215) need the staging-buffer fallback instead.
     const auto deviceApiVersion{physdev.getProperties(dld).apiVersion};
     gHostImageCopy = deviceApiVersion >= VK_API_VERSION_1_4;
-    if (!gHostImageCopy) {
+    if (!gHostImageCopy && advancedLog) {
         std::cerr << "[bridge] Vulkan " << VK_VERSION_MAJOR(deviceApiVersion)
                   << "." << VK_VERSION_MINOR(deviceApiVersion)
                   << " — using staging-buffer image copy\n";
@@ -262,18 +268,20 @@ vk::UniqueDevice createDevice(
     };
     auto attempt = [&](const char* label, const vk::DeviceCreateInfo& cfg)
         -> std::optional<vk::UniqueDevice> {
-        std::cerr << "[bridge] trying " << label << " (" << cfg.enabledExtensionCount
-                  << " extensions, pNext=" << (cfg.pNext ? "yes" : "no") << ")\n";
+        if (advancedLog) {
+            std::cerr << "[bridge] trying " << label << " (" << cfg.enabledExtensionCount
+                      << " extensions, pNext=" << (cfg.pNext ? "yes" : "no") << ")\n";
+        }
         try {
             return physdev.createDeviceUnique(cfg, nullptr, dld);
         } catch (const vk::SystemError& e) {
-            std::cerr << "[bridge] createDevice " << label << " failed: " << e.what() << "\n";
+            if (advancedLog) std::cerr << "[bridge] createDevice " << label << " failed: " << e.what() << "\n";
             return std::nullopt;
         } catch (const std::exception& e) {
-            std::cerr << "[bridge] createDevice " << label << " failed (std): " << e.what() << "\n";
+            if (advancedLog) std::cerr << "[bridge] createDevice " << label << " failed (std): " << e.what() << "\n";
             return std::nullopt;
         } catch (...) {
-            std::cerr << "[bridge] createDevice " << label << " failed (unknown)\n";
+            if (advancedLog) std::cerr << "[bridge] createDevice " << label << " failed (unknown)\n";
             return std::nullopt;
         }
     };
@@ -287,7 +295,7 @@ vk::UniqueDevice createDevice(
              {"plain", info(nullptr, noExtensions)},
          }) {
         if (auto device{attempt(label, cfg)}) {
-            std::cerr << "[bridge] device created with " << label << "\n";
+            if (advancedLog) std::cerr << "[bridge] device created with " << label << "\n";
             dld.init(**device);
             return std::move(*device);
         }
@@ -749,8 +757,8 @@ int main(int argc, char** argv) {
         vk::detail::DispatchLoaderDynamic dld{};
         auto vkInstance{vkhelper::createInstance(dld, "lsfg-vfi", vk::ApiVersion14)};
         auto physdev{vkhelper::findPhysicalDevice(dld, *vkInstance, opts.gpu)};
-        auto device{createDevice(dld, physdev)};
-        std::cerr << "[bridge] createDevice returned\n";
+        auto device{createDevice(dld, physdev, opts.advancedLog)};
+        if (opts.advancedLog) std::cerr << "[bridge] createDevice returned\n";
         // Validate the color options up front so a typo fails before any
         // Vulkan work, regardless of which model ends up being used.
         const ColorFormat requestedColor{parseBitDepth(opts.bitDepth)};
@@ -766,16 +774,18 @@ int main(int argc, char** argv) {
         // transfer path works for every format, so use it for 16-bit.
         if (requestedColor.depth == lsfgvk::BitDepth::R16G16B16A16 &&
             gHostImageCopy) {
-            std::cerr << "[bridge] 16-bit: using staging-buffer copy\n";
+            if (opts.advancedLog) std::cerr << "[bridge] 16-bit: using staging-buffer copy\n";
             gHostImageCopy = false;
         }
         std::optional<CopyCtx> copy;
         if (!gHostImageCopy) copy.emplace(makeCopyCtx(dld, *device, physdev, stagingBytes));
 
-        std::cerr << "[bridge] Initializing lsfg on " << opts.width << "x" << opts.height
-                  << " flow=" << opts.flow << " x" << opts.multiplier
-                  << " perf=" << (opts.performance ? "on" : "off")
-                  << " fp16=" << (opts.fp16 ? "on" : "off") << "\n";
+        if (opts.advancedLog) {
+            std::cerr << "[bridge] Initializing lsfg on " << opts.width << "x" << opts.height
+                      << " flow=" << opts.flow << " x" << opts.multiplier
+                      << " perf=" << (opts.performance ? "on" : "off")
+                      << " fp16=" << (opts.fp16 ? "on" : "off") << "\n";
+        }
 
         const lsfgvk::Instance lsfgInstance{
             opts.gpu, std::filesystem::path(opts.dll), opts.fp16
@@ -789,8 +799,10 @@ int main(int argc, char** argv) {
                 model = lsfgvk::Model::LSFG4_0;
                 performance = false; // 4.0 has no performance mode
             } else {
-                std::cerr << "[bridge] Model 4.0 requested, but the DLL has no "
-                             "LSFG 4 shaders; using 3.1\n";
+                if (opts.advancedLog) {
+                    std::cerr << "[bridge] Model 4.0 requested, but the DLL has no "
+                                 "LSFG 4 shaders; using 3.1\n";
+                }
             }
         }
         // Bit depth / color space / transfer function only have an HDR
@@ -798,7 +810,7 @@ int main(int argc, char** argv) {
         // stay RGBA8. If 4.0 was requested but unavailable (fallback to
         // 3.1 above), likewise stay on the 8-bit sRGB path.
         const bool useColor{model == lsfgvk::Model::LSFG4_0};
-        if (!useColor && opts.bitDepth != "8") {
+        if (!useColor && opts.bitDepth != "8" && opts.advancedLog) {
             std::cerr << "[bridge] --bit-depth " << opts.bitDepth
                       << " needs LSFG 4.0; using 8-bit instead\n";
         }
@@ -810,7 +822,7 @@ int main(int argc, char** argv) {
             useColor ? requestedColorSpace : lsfgvk::ColorSpace::SRGB};
         const lsfgvk::TransferFunction transferFunction{
             useColor ? requestedTransfer : lsfgvk::TransferFunction::SRGB};
-        if (useColor) {
+        if (useColor && opts.advancedLog) {
             std::cerr << "[bridge] color: bit-depth=" << opts.bitDepth
                       << " color-space=" << opts.colorSpace
                       << " transfer=" << opts.transferFunction << "\n";
@@ -889,7 +901,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (lowRam) {
-                std::cerr << "[bridge] low RAM — skipping large pipe buffers\n";
+                if (opts.advancedLog) std::cerr << "[bridge] low RAM — skipping large pipe buffers\n";
                 useBigPipes = false;
             }
         }
@@ -905,9 +917,11 @@ int main(int argc, char** argv) {
             }
             const int inSize{::fcntl(STDIN_FILENO, F_GETPIPE_SZ)};
             const int outSize{::fcntl(STDOUT_FILENO, F_GETPIPE_SZ)};
-            std::cerr << "[bridge] pipe buffers: in "
-                      << (inSize > 0 ? inSize / 1024 : 0) << " KB, out "
-                      << (outSize > 0 ? outSize / 1024 : 0) << " KB\n";
+            if (opts.advancedLog) {
+                std::cerr << "[bridge] pipe buffers: in "
+                          << (inSize > 0 ? inSize / 1024 : 0) << " KB, out "
+                          << (outSize > 0 ? outSize / 1024 : 0) << " KB\n";
+            }
         }
 #else
         bool useBigPipes{false}; // pipe resizing is Linux-only
@@ -932,9 +946,9 @@ int main(int argc, char** argv) {
             if (shmOutput) {
                 writer = std::make_unique<SharedWriter>(
                     opts.shmOut, opts.frameCount * opts.multiplier * frameBytes);
-                std::cerr << "[bridge] Shared-memory input + output enabled\n";
+                if (opts.advancedLog) std::cerr << "[bridge] Shared-memory input + output enabled\n";
             } else {
-                std::cerr << "[bridge] Shared-memory input enabled (output streams)\n";
+                if (opts.advancedLog) std::cerr << "[bridge] Shared-memory input enabled (output streams)\n";
             }
         }
 
@@ -953,13 +967,25 @@ int main(int argc, char** argv) {
         };
 
         if (opts.sceneDetect && color.depth != lsfgvk::BitDepth::R8G8B8A8) {
-            std::cerr << "[bridge] --scene-detect needs 8-bit frames; disabled\n";
+            if (opts.advancedLog) std::cerr << "[bridge] --scene-detect needs 8-bit frames; disabled\n";
         }
         const size_t sampleCount{
             (static_cast<size_t>(opts.width) + 7) / 8 *
             ((static_cast<size_t>(opts.height) + 7) / 8)};
         std::vector<uint8_t> prevSamples(sampleCount, 0), curSamples(sampleCount, 0);
         uint32_t sceneCuts{0};
+
+        // Log number precision: rounded (75 fps, 0.15ms) normally,
+        // full precision with --advanced-log.
+        const auto fmtNum = [](double v, int decimals) -> std::string {
+            std::ostringstream oss;
+            if (decimals >= 0) oss << std::fixed << std::setprecision(decimals);
+            oss << v;
+            return oss.str();
+        };
+        const int fpsDecimals = opts.advancedLog ? -1 : 0;
+        const int msDecimals = opts.advancedLog ? -1 : 2;
+        const int secsDecimals = opts.advancedLog ? -1 : 2;
 
         auto lastEnd{Clock::now()};
         while (nextFrame()) {
@@ -1050,21 +1076,28 @@ int main(int argc, char** argv) {
                 const double secs{std::chrono::duration<double>(
                     std::chrono::steady_clock::now() - start).count()};
                 std::cerr << "[bridge] " << frameIndex << " frames, "
-                          << (frameIndex / secs) << " fps\n"
-                          << "[timing] read " << (readMs / frameIndex) << "ms"
-                          << " | upload " << (uploadMs / frameIndex) << "ms"
-                          << " | generate " << (generateMs / frameIndex) << "ms"
-                          << " | readback " << (readbackMs / frameIndex) << "ms"
-                          << " | write " << (writeMs / frameIndex) << "ms\n";
+                          << fmtNum(frameIndex / secs, fpsDecimals) << " fps\n"
+                          << "[timing] read " << fmtNum(readMs / frameIndex, msDecimals) << "ms"
+                          << " | upload " << fmtNum(uploadMs / frameIndex, msDecimals) << "ms"
+                          << " | generate " << fmtNum(generateMs / frameIndex, msDecimals) << "ms"
+                          << " | readback " << fmtNum(readbackMs / frameIndex, msDecimals) << "ms"
+                          << " | write " << fmtNum(writeMs / frameIndex, msDecimals) << "ms\n";
             }
         }
 
         ctx.idle();
+        if (frameIndex > 0 && frameIndex % 30 != 0) {
+            std::cerr << "[timing] read " << fmtNum(readMs / frameIndex, msDecimals) << "ms"
+                      << " | upload " << fmtNum(uploadMs / frameIndex, msDecimals) << "ms"
+                      << " | generate " << fmtNum(generateMs / frameIndex, msDecimals) << "ms"
+                      << " | readback " << fmtNum(readbackMs / frameIndex, msDecimals) << "ms"
+                      << " | write " << fmtNum(writeMs / frameIndex, msDecimals) << "ms\n";
+        }
         const double secs{std::chrono::duration<double>(
             std::chrono::steady_clock::now() - start).count()};
         const uint64_t written{frameIndex * opts.multiplier};
         std::cerr << "[bridge] Done: " << frameIndex << " input frames, "
-                  << written << " output frames in " << secs << "s\n";
+                  << written << " output frames in " << fmtNum(secs, secsDecimals) << "s\n";
         if (opts.sceneDetect)
             std::cerr << "[bridge] scene cuts held: " << sceneCuts << "\n";
         return EXIT_SUCCESS;

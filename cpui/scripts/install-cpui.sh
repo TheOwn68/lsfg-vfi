@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPIMAGE_NAME="lsfg-vfi-cpui-1.5.0-x86_64.AppImage"
 DEST_BIN="${XDG_DATA_HOME:-$HOME/.local/share}/lsfg-vfi"
 DEST_APP="$DEST_BIN/$APPIMAGE_NAME"
-DEST_DESKTOP="${XDG_DATA_HOME:-$HOME/.local/share}/applications/lsfg-vfi.desktop"
+DEST_DESKTOP="${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.theown68.lsfg-vfi.desktop"
 MODE="${1:---install}"
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -70,7 +70,7 @@ Comment=Fast video frame interpolation using lsfg-vk (CPUI build)
 Exec=$DEST_APP
 Icon=lsfg-vfi
 Terminal=false
-Categories=Video;Graphics;
+Categories=AudioVideo;
 EOF
     echo "Installed: $DEST_APP"
     echo "Desktop entry: $DEST_DESKTOP"
@@ -120,9 +120,28 @@ if [ "$MODE" = "--build" ]; then
         && cp "$ICON_SRC" "$APPDIR/usr/share/icons/hicolor/128x128/apps/lsfg-vfi.png"
     printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"\n' > "$APPDIR/AppRun"
     chmod +x "$APPDIR/AppRun"
-    printf '[Desktop Entry]\nType=Application\nName=lsfg-vfi\nGenericName=Video frame interpolation\nComment=Fast video frame interpolation using lsfg-vk\nExec=lsfg-vfi-cpui\nIcon=lsfg-vfi\nTerminal=false\nCategories=Video;Graphics;\n' \
-        > "$APPDIR/lsfg-vfi.desktop"
-    cp "$APPDIR/lsfg-vfi.desktop" "$APPDIR/usr/share/applications/lsfg-vfi.desktop"
+    printf '[Desktop Entry]\nType=Application\nName=lsfg-vfi\nGenericName=Video frame interpolation\nComment=Fast video frame interpolation using lsfg-vk\nExec=lsfg-vfi-cpui\nIcon=lsfg-vfi\nTerminal=false\nCategories=AudioVideo;\n' \
+        > "$APPDIR/io.github.theown68.lsfg-vfi.desktop"
+    cp "$APPDIR/io.github.theown68.lsfg-vfi.desktop" "$APPDIR/usr/share/applications/io.github.theown68.lsfg-vfi.desktop"
+    mkdir -p "$APPDIR/usr/share/metainfo"
+    cat > "$APPDIR/usr/share/metainfo/io.github.theown68.lsfg-vfi.appdata.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.theown68.lsfg-vfi</id>
+  <name>lsfg-vfi</name>
+  <summary>Fast video frame interpolation using lsfg-vk</summary>
+  <description>
+    <p>Fast video frame interpolation for your own videos using the Lossless Scaling frame generation engine (lsfg-vk) via Vulkan. Decode, generate intermediate frames, and encode — all on the GPU where it matters, with a native desktop GUI.</p>
+  </description>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.theown68"><name>TheOwn68</name></developer>
+  <url type="homepage">https://github.com/TheOwn68/lsfg-vfi</url>
+  <launchable type="desktop-id">io.github.theown68.lsfg-vfi.desktop</launchable>
+  <provides><binary>lsfg-vfi-cpui</binary></provides>
+  <content_rating type="oars-1.1"/>
+</component>
+EOF
     mkdir -p "$ROOT/dist-appimage"
     APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "$APPDIR" "$ROOT/dist-appimage/$APPIMAGE_NAME"
 fi

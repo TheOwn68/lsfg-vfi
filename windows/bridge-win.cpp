@@ -26,8 +26,10 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -51,6 +53,7 @@ struct Options {
     bool perf{true};
     bool fp16{false};
     bool sceneDetect{false};
+    bool advancedLog{false};
     // Raw-file transport: mirrors the Linux bridge's --shm-in/--shm-out.
     // These are ordinary preallocated raw files, not mmap'd memory.
     std::string shmIn;
@@ -99,6 +102,7 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--fp16") opts.fp16 = true;
         else if (arg == "--no-fp16") opts.fp16 = false;
         else if (arg == "--scene-detect") opts.sceneDetect = true;
+        else if (arg == "--advanced-log") opts.advancedLog = true;
         else if (arg == "--shm-in") opts.shmIn = value("--shm-in");
         else if (arg == "--shm-out") opts.shmOut = value("--shm-out");
         else if (arg == "--frame-count") opts.frameCount = std::stoull(value("--frame-count"));
@@ -263,16 +267,18 @@ int main(int argc, char** argv) {
 
         const int hcMode{vk.hostImageCopyMode()}; // 0 none, 1 core 1.4, 2 EXT
         const bool hostCopy{hcMode != 0};
-        std::cerr << "[bridge] host-image-copy: "
-                  << (hcMode == 1 ? "direct (Vulkan 1.4)"
-                     : hcMode == 2 ? "direct (VK_EXT_host_image_copy)"
-                                   : "staging-buffer fallback") << "\n";
+        if (opts.advancedLog) {
+            std::cerr << "[bridge] host-image-copy: "
+                      << (hcMode == 1 ? "direct (Vulkan 1.4)"
+                         : hcMode == 2 ? "direct (VK_EXT_host_image_copy)"
+                                       : "staging-buffer fallback") << "\n";
+        }
 
         HANDLE source0{}, source1{};
         const VkImageUsageFlags srcUsage{VK_IMAGE_USAGE_TRANSFER_DST_BIT |
             VK_IMAGE_USAGE_SAMPLED_BIT |
             (hostCopy ? VK_IMAGE_USAGE_HOST_TRANSFER_BIT : 0)};
-        std::cerr << "[bridge] creating source images\n";
+        if (opts.advancedLog) std::cerr << "[bridge] creating source images\n";
         vk::Image frame0{vk, extent, VK_FORMAT_R8G8B8A8_UNORM,
             srcUsage, std::nullopt, &source0};
         vk::Image frame1{vk, extent, VK_FORMAT_R8G8B8A8_UNORM,
@@ -282,7 +288,7 @@ int main(int argc, char** argv) {
         const VkImageUsageFlags dstUsage{VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_SAMPLED_BIT |
             (hostCopy ? VK_IMAGE_USAGE_HOST_TRANSFER_BIT : 0)};
-        std::cerr << "[bridge] creating " << generated << " destination images\n";
+        if (opts.advancedLog) std::cerr << "[bridge] creating " << generated << " destination images\n";
         std::vector<vk::Image> destImages;
         std::vector<HANDLE> destHandles;
         for (uint32_t i = 0; i < generated; ++i) {
@@ -320,12 +326,14 @@ int main(int argc, char** argv) {
             init.submit(vk);
         }
 
-        std::cerr << "[bridge] creating timeline semaphore\n";
+        if (opts.advancedLog) std::cerr << "[bridge] creating timeline semaphore\n";
         HANDLE syncHandle{};
         vk::TimelineSemaphore sync{vk, 0, std::nullopt, &syncHandle};
 
-        std::cerr << "[bridge] Windows fork backend init " << opts.width << "x" << opts.height
-                  << " flow=" << opts.flow << " x" << opts.multiplier << "\n";
+        if (opts.advancedLog) {
+            std::cerr << "[bridge] Windows fork backend init " << opts.width << "x" << opts.height
+                      << " flow=" << opts.flow << " x" << opts.multiplier << "\n";
+        }
         lsfgvk::backend::Instance backend{
             [&opts](const std::string& name,
                     std::pair<const std::string&, const std::string&>,
@@ -597,13 +605,22 @@ int main(int argc, char** argv) {
             if (frameIndex % 30 == 0) {
                 const double secs{std::chrono::duration<double>(
                     Clock::now() - started).count()};
+                // Rounded numbers normally; full precision with --advanced-log.
+                const auto fmtNum = [](double v, int decimals) -> std::string {
+                    std::ostringstream oss;
+                    if (decimals >= 0) oss << std::fixed << std::setprecision(decimals);
+                    oss << v;
+                    return oss.str();
+                };
+                const int fpsDecimals = opts.advancedLog ? -1 : 0;
+                const int msDecimals = opts.advancedLog ? -1 : 2;
                 std::cerr << "[bridge] " << frameIndex << " frames, "
-                          << (frameIndex / secs) << " fps\n"
-                          << "[timing] read " << (readMs.load() / frameIndex) << "ms"
-                          << " | upload " << (uploadMs / frameIndex) << "ms"
-                          << " | generate " << (generateMs / frameIndex) << "ms"
-                          << " | readback " << (readbackMs / frameIndex) << "ms"
-                          << " | write " << (writeMs.load() / frameIndex) << "ms\n";
+                          << fmtNum(frameIndex / secs, fpsDecimals) << " fps\n"
+                          << "[timing] read " << fmtNum(readMs.load() / frameIndex, msDecimals) << "ms"
+                          << " | upload " << fmtNum(uploadMs / frameIndex, msDecimals) << "ms"
+                          << " | generate " << fmtNum(generateMs / frameIndex, msDecimals) << "ms"
+                          << " | readback " << fmtNum(readbackMs / frameIndex, msDecimals) << "ms"
+                          << " | write " << fmtNum(writeMs.load() / frameIndex, msDecimals) << "ms\n";
             }
         }
 

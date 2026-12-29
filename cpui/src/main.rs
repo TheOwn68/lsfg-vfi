@@ -12,11 +12,11 @@ use backend::{
 use cpui::{App, AppControl, Appearance, Bitmap, Color, FileDialog, Options, Sizing, Theme, Ui, Waker};
 use settings::Settings;
 use std::path::Path;
-use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long the pointer must rest on a setting before its help popup appears.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(800);
@@ -80,7 +80,7 @@ const PREVIEW_FPS: [(u32, &str); 6] = [
 ];
 const TIERS: [(&str, &str); 3] = [
     ("speed", "Speed — fastest"),
-    ("balanced", "Balanced — 540p+, flow 0.5"),
+    ("auto", "Auto — best quality at full fps"),
     ("quality", "Quality — full res"),
 ];
 
@@ -103,12 +103,6 @@ fn tier_options() -> [(String, &'static str); 3] {
     ]
 }
 
-#[derive(Clone)]
-struct JobTx {
-    tx: Sender<JobEvent>,
-    waker: Waker,
-}
-
 struct LsfgApp {
     settings: Settings,
     saved_snapshot: Option<Settings>,
@@ -119,6 +113,7 @@ struct LsfgApp {
     pending_bench: bool,
     running: bool,
     pids: Pids,
+    bench_stop: Arc<AtomicBool>,
     progress: f64,
     log: Vec<String>,
     preview: Option<Bitmap>,
@@ -217,7 +212,7 @@ impl LsfgApp {
         }
         self.log.clear();
         self.log_seen = 0;
-        self.log("[bench] sweep started (20 trials, about 30-60s)");
+        self.log("[bench] sweep started (warmup + trials + re-checks, about 1-2 min)");
         let opts = self.run_options();
         let tier = self.settings.tier.clone();
         let (tx, rx) = channel::<JobEvent>();
@@ -225,7 +220,10 @@ impl LsfgApp {
         self.rx = Some(rx);
         self.running = true;
         self.progress = 0.0;
-        thread::spawn(move || run_benchmark(opts, tier, emitter));
+        self.bench_stop.store(false, Ordering::SeqCst);
+        let pids = Arc::clone(&self.pids);
+        let stop = Arc::clone(&self.bench_stop);
+        thread::spawn(move || run_benchmark(opts, tier, emitter, pids, stop));
     }
 
     fn run_options(&self) -> RunOptions {
@@ -355,28 +353,50 @@ impl App for LsfgApp {
                         self.progress = 1.0;
                         for r in &rows {
                             self.log(format!(
-                                "[bench] {}p flow={} lowMem={} -> {:.1} fps",
+                                "[bench] {}p flow={} lowMem={} perf={} gpuUp={} shm={} -> {:.1} fps (gen {:.1} ms, enc {:.1} fps)",
                                 if r.height == 0 { "full".to_string() } else { r.height.to_string() },
                                 r.flow,
                                 if r.low_mem { "on" } else { "off" },
-                                r.fps
+                                if r.performance { "on" } else { "off" },
+                                if r.gpu_upscale { "on" } else { "off" },
+                                if r.shm { "on" } else { "off" },
+                                r.fps,
+                                r.generate_ms,
+                                r.encode_fps
                             ));
                         }
                         if let Some(best) = rows.first() {
-                            self.settings.interp_height = if best.height == 0 {
-                                "0".to_string()
-                            } else {
-                                best.height.to_string()
-                            };
-                            self.settings.flow = best.flow as f32;
-                            if !cfg!(windows) && !cfg!(target_os = "macos") {
-                                self.settings.low_mem = best.low_mem;
+                            // Upscale-only bench results only carry a
+                            // gpu_upscale verdict; don't touch the
+                            // interpolation settings in that mode.
+                            if self.settings.interpolate {
+                                self.settings.interp_height = if best.height == 0 {
+                                    "0".to_string()
+                                } else {
+                                    best.height.to_string()
+                                };
+                                self.settings.flow = best.flow as f32;
+                                if !cfg!(windows) && !cfg!(target_os = "macos") {
+                                    self.settings.low_mem = best.low_mem;
+                                }
+                                if self.settings.model != "4.0" {
+                                    self.settings.performance = best.performance;
+                                }
+                                if !cfg!(target_os = "macos") {
+                                    self.settings.shm = best.shm;
+                                }
+                            }
+                            if cfg!(target_os = "linux") {
+                                self.settings.gpu_upscale = best.gpu_upscale;
                             }
                             self.log(format!(
-                                "[bench] best applied: {}p flow={} lowMem={} -> {:.1} fps",
+                                "[bench] best applied: {}p flow={} lowMem={} perf={} gpuUp={} shm={} -> {:.1} fps",
                                 if best.height == 0 { "full".to_string() } else { best.height.to_string() },
                                 best.flow,
                                 if best.low_mem { "on" } else { "off" },
+                                if best.performance { "on" } else { "off" },
+                                if best.gpu_upscale { "on" } else { "off" },
+                                if best.shm { "on" } else { "off" },
                                 best.fps
                             ));
                         }
@@ -678,7 +698,7 @@ impl App for LsfgApp {
             ui.flow().gap(8).children(|ui| {
                 let tier_opts = tier_options();
                 let tier_resp = ui.select(&mut self.settings.tier, &tier_opts).response();
-                delayed_tooltip(ui, &tier_resp, "Quality goal for the benchmark sweep: it only accepts results at or above this floor.");
+                delayed_tooltip(ui, &tier_resp, "Benchmark goal. Speed picks the fastest measured config; Auto picks the highest quality config that still reaches your output fps on your GPU (full resolution/high flow if it can); Quality restricts to full resolution at flow 0.75+ with Performance mode off.");
                 if ui.button("Find best settings").clicked() {
                     let waker = ui.waker();
                     self.start_bench(waker);
@@ -762,6 +782,9 @@ impl App for LsfgApp {
                 delayed_tooltip(ui, &stop_resp, "Stop the running job.");
                 if stop_resp.clicked() && self.running {
                     self.log("[run] stopping...");
+                    // Benchmarks poll this flag between/within trials;
+                    // pipelines just get their children killed below.
+                    self.bench_stop.store(true, Ordering::SeqCst);
                     kill_pids(&self.pids);
                 }
             });
@@ -891,6 +914,11 @@ fn main() -> Result<(), cpui::Error> {
     if app_settings.model != "4.0" {
         app_settings.model = "3.1".to_string();
     }
+    // "balanced" was the pre-1.6 name for the auto tier; anything
+    // unrecognized (including the old value) falls back to auto.
+    if !matches!(app_settings.tier.as_str(), "speed" | "auto" | "quality") {
+        app_settings.tier = "auto".to_string();
+    }
     if app_settings.dll.is_empty() {
         app_settings.dll = detected.dll.clone().unwrap_or_default();
     }
@@ -912,6 +940,7 @@ fn main() -> Result<(), cpui::Error> {
         pending_bench: false,
         running: false,
         pids: Arc::new(Mutex::new(Vec::new())),
+        bench_stop: Arc::new(AtomicBool::new(false)),
         progress: 0.0,
         log: Vec::new(),
         preview: None,
@@ -925,6 +954,9 @@ fn main() -> Result<(), cpui::Error> {
     app.log("[bridge] lsfg-vfi (CPUI) started");
     if std::env::var_os("LSFG_CPUI_AUTORUN").is_some() {
         app.pending_run = true;
+    }
+    if std::env::var_os("LSFG_CPUI_BENCH").is_some() {
+        app.pending_bench = true;
     }
     // Dark theme with dark tooltips: CPUI's stock dark theme uses a light
     // tooltip popup, which is hard to read over the dark UI.
