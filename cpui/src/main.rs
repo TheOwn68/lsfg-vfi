@@ -6,10 +6,10 @@ mod backend;
 mod settings;
 
 use backend::{
-    kill_pids, probe, run_benchmark, run_pipeline, Detected, Emitter, JobEvent, Pids,
-    RunOptions, VideoInfo,
+    kill_pids, open_in_default_player, probe, run_benchmark, run_pipeline, Detected, Emitter,
+    JobEvent, Pids, RunOptions, VideoInfo,
 };
-use cpui::{App, AppControl, Appearance, Bitmap, Color, FileDialog, Options, Sizing, Theme, Ui, Waker};
+use cpui::{App, AppControl, Appearance, Bitmap, Color, FileDialog, Options, Place, Sizing, Theme, Tone, Ui, Waker};
 use settings::Settings;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver};
@@ -46,6 +46,14 @@ const INTERP_HEIGHTS: [(u32, &str); 5] = [
     (720, "720p"),
     (1080, "1080p"),
 ];
+const THEMES: [(&str, &str); 2] = [
+    ("dark", "Dark"),
+    ("light", "Light"),
+];
+const LAYOUTS: [(&str, &str); 2] = [
+    ("minimal", "Minimal"),
+    ("advanced", "Advanced"),
+];
 const MODELS: [(&str, &str); 2] = [
     ("3.1", "LSFG 3.1 (default)"),
     ("4.0", "LSFG 4.0 (better quality)"),
@@ -69,11 +77,12 @@ const TRANSFER_FUNCTIONS: [(&str, &str); 6] = [
     ("scrgbnl", "scRGBnl"),
     ("dcip3", "DCI-P3 / gamma 2.6"),
 ];
-const UPSCALE_TOS: [(u32, &str); 4] = [
+const UPSCALE_TOS: [(u32, &str); 5] = [
     (720, "720p"),
     (1080, "1080p"),
     (1440, "1440p"),
     (2160, "4K (2160p)"),
+    (4320, "8K (4320p)"),
 ];
 const PREVIEW_FPS: [(u32, &str); 6] = [
     (5, "5"), (10, "10"), (15, "15"), (20, "20"), (25, "25"), (30, "30"),
@@ -114,6 +123,14 @@ struct LsfgApp {
     running: bool,
     pids: Pids,
     bench_stop: Arc<AtomicBool>,
+    /// Pending queue paths (excluding the one currently processing).
+    queue: Vec<String>,
+    queue_current: Option<String>,
+    last_output: Option<String>,
+    run_failed: bool,
+    scale_calibrated: bool,
+    queue_text: String,
+    queue_saved_output_name: Option<String>,
     progress: f64,
     log: Vec<String>,
     preview: Option<Bitmap>,
@@ -145,9 +162,20 @@ impl LsfgApp {
         s.trim().parse().unwrap_or(0.0)
     }
 
+    /// Best known source height: live probe if available, else the
+    /// saved Height field (covers settings remembered from a prior
+    /// session, where no probe has run yet this launch).
+    fn source_height(&self) -> u32 {
+        self.probed
+            .as_ref()
+            .map(|p| p.height)
+            .filter(|h| *h > 0)
+            .unwrap_or_else(|| Self::parse_u32(&self.settings.height))
+    }
+
     fn effective_upscale_to(&self) -> u32 {
         let ut = Self::parse_u32(&self.settings.upscale_to);
-        let source_h = self.probed.as_ref().map(|p| p.height).unwrap_or(0);
+        let source_h = self.source_height();
         if ut > source_h && UPSCALE_TOS.iter().any(|(v, _)| *v == ut) {
             return ut;
         }
@@ -189,21 +217,92 @@ impl LsfgApp {
             .into_owned()
     }
 
-    fn start_run(&mut self, waker: Waker) {
+    fn spawn_run(&mut self, waker: &Waker, clear_log: bool) {
         if self.rx.is_some() {
             return;
         }
-        self.log.clear();
-        self.log_seen = 0;
+        if clear_log {
+            self.log.clear();
+            self.log_seen = 0;
+        }
         self.log("[run] starting");
+        self.last_output = None;
+        self.run_failed = false;
+        self.bench_stop.store(false, Ordering::SeqCst);
         let opts = self.run_options();
         let (tx, rx) = channel::<JobEvent>();
-        let emitter = Emitter::new(tx, waker);
+        let emitter = Emitter::new(tx, waker.clone());
         self.rx = Some(rx);
         self.running = true;
         self.progress = 0.0;
         let pids = Arc::clone(&self.pids);
         thread::spawn(move || run_pipeline(opts, emitter, pids));
+    }
+
+    fn queue_add(&mut self, path: String) {
+        let path = path.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        if self.queue.contains(&path) || self.queue_current.as_deref() == Some(path.as_str()) {
+            self.log(format!("[queue] already queued/processing: {path}"));
+            return;
+        }
+        self.queue.push(path);
+    }
+
+    /// Pop the next pending item, make it the current input, and start
+    /// it. Returns false when the queue is drained (restoring any saved
+    /// custom output name). Probe failures skip to the following item.
+    fn start_next_queue_item(&mut self, waker: &Waker, clear_log: bool) -> bool {
+        while let Some(item) = self.queue.first().cloned() {
+            self.queue.remove(0);
+            match backend::probe(&item, None) {
+                Ok(info) => {
+                    let name = Path::new(&item)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| item.clone());
+                    self.settings.input = item.clone();
+                    self.queue_current = Some(item);
+                    // Per-file auto output names during queue runs.
+                    self.settings.output_name.clear();
+                    self.settings.width = info.width.to_string();
+                    self.settings.height = info.height.to_string();
+                    self.settings.fps = info.fps.to_string();
+                    self.probed = Some(info);
+                    self.log(format!(
+                        "[queue] processing {name} ({} remaining)",
+                        self.queue.len()
+                    ));
+                    self.spawn_run(waker, clear_log);
+                    return true;
+                }
+                Err(e) => {
+                    self.log(format!("[queue] skipping {item}: probe failed: {e}"));
+                }
+            }
+        }
+        self.queue_current = None;
+        if let Some(saved) = self.queue_saved_output_name.take() {
+            self.settings.output_name = saved;
+        }
+        false
+    }
+
+    fn start_run(&mut self, waker: Waker) {
+        if self.rx.is_some() {
+            return;
+        }
+        if self.queue_current.is_none() && !self.queue.is_empty() {
+            if self.queue_saved_output_name.is_none() {
+                self.queue_saved_output_name = Some(std::mem::take(&mut self.settings.output_name));
+            }
+            if self.start_next_queue_item(&waker, true) {
+                return;
+            }
+        }
+        self.spawn_run(&waker, true);
     }
 
     fn start_bench(&mut self, waker: Waker) {
@@ -243,9 +342,22 @@ impl LsfgApp {
             let v = Self::parse_f64(&self.settings.fps);
             if v > 0.0 { v } else { pfps }
         };
+        let output = {
+            let p = self.output_path();
+            // Auto format: GIF input exports as GIF, everything else MP4.
+            let is_gif = Path::new(&self.settings.input)
+                .extension()
+                .map(|e| e.eq_ignore_ascii_case("gif"))
+                .unwrap_or(false);
+            if is_gif {
+                Path::new(&p).with_extension("gif").to_string_lossy().into_owned()
+            } else {
+                p
+            }
+        };
         RunOptions {
             input: self.settings.input.clone(),
-            output: self.output_path(),
+            output,
             dll: self.settings.dll.clone(),
             bridge: self.settings.bridge.clone(),
             ffmpeg: self
@@ -308,7 +420,9 @@ impl LsfgApp {
             audio: self.settings.audio,
             vaapi: self.settings.vaapi && cfg!(target_os = "linux"),
             shm: self.settings.shm && !cfg!(target_os = "macos"),
-            sequential: self.settings.sequential && !cfg!(target_os = "macos"),
+            // Sequential (full-SHM) mode is no longer exposed in the
+            // UI; the backend path remains but is never selected.
+            sequential: false,
             gpu_decode: self.settings.gpu_decode && !cfg!(target_os = "macos"),
             scene_detect: self.settings.scene_detect,
             big_pipes: self.settings.big_pipes && !cfg!(target_os = "macos"),
@@ -323,6 +437,7 @@ impl LsfgApp {
             preview: self.settings.preview,
             preview_fps: Self::parse_u32(&self.settings.preview_fps),
             advanced_log: self.settings.advanced_log,
+            watermark: self.settings.watermark,
         }
     }
 
@@ -404,10 +519,13 @@ impl App for LsfgApp {
                     }
                     JobEvent::Done(path) => {
                         self.progress = 1.0;
-                        self.log(format!("[done] {path}"));
+                        self.run_failed = false;
+                        // Backend already logged "[done] <path> in Ns".
+                        self.last_output = Some(path);
                         finished = true;
                     }
                     JobEvent::Failed(msg) => {
+                        self.run_failed = true;
                         self.log(format!("[error] {msg}"));
                         finished = true;
                     }
@@ -417,6 +535,24 @@ impl App for LsfgApp {
                 self.rx = Some(rx);
             } else {
                 self.running = false;
+                // Queue auto-advance: after a queue item finishes (or
+                // fails), start the next one unless the user pressed
+                // Stop (bench_stop is also set by the Stop button).
+                if self.queue_current.is_some() {
+                    if self.bench_stop.load(Ordering::SeqCst) {
+                        self.queue_current = None;
+                        if let Some(saved) = self.queue_saved_output_name.take() {
+                            self.settings.output_name = saved;
+                        }
+                        self.log(format!(
+                            "[queue] stopped by user ({} remaining)",
+                            self.queue.len()
+                        ));
+                        self.bench_stop.store(false, Ordering::SeqCst);
+                    } else if !self.start_next_queue_item(&app.waker(), false) {
+                        self.log("[queue] done".to_string());
+                    }
+                }
             }
         }
         if self.resource_on && self.mon_rx.is_none() {
@@ -446,10 +582,46 @@ impl App for LsfgApp {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        // One-time scale calibration for the forced-X11 AppRun case:
+        // XWayland-reported scale differs from the compositor's, which
+        // makes the whole UI render larger/smaller than native
+        // Wayland. Normalize effective scale to 1.0 (zoom = 1/scale),
+        // matching the native Wayland appearance on any display.
+        if !self.scale_calibrated {
+            self.scale_calibrated = true;
+            if std::env::var_os("LSFG_FORCE_X11").is_some() {
+                let z = (1.0 / ui.scale_factor().max(0.25)).clamp(0.5, 2.0);
+                ui.set_zoom(z);
+                if std::env::var_os("LSFG_CPUI_DEBUG").is_some() {
+                    eprintln!("[scale-dbg] calibrated zoom={z} (scale_factor={})", ui.scale_factor());
+                }
+            }
+        }
+        // Drag-and-drop: first dropped file becomes the input, any
+        // additional files go to the queue.
+        if !ui.dropped_files().is_empty() {
+            self.log(format!("[run] received {} dropped file(s)", ui.dropped_files().len()));
+            let dropped: Vec<String> = ui
+                .dropped_files()
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            if let Some(first) = dropped.first().cloned() {
+                self.settings.input = first;
+                self.output_edited = false;
+                self.do_probe();
+            }
+            for extra in dropped.iter().skip(1) {
+                self.queue_add(extra.clone());
+            }
+        }
         if let Some([path]) = ui.file_dialog_result("input") {
             self.settings.input = path.to_string_lossy().into_owned();
             self.output_edited = false;
             self.do_probe();
+        }
+        if let Some([path]) = ui.file_dialog_result("queue-add") {
+            self.queue_add(path.to_string_lossy().into_owned());
         }
         if let Some([path]) = ui.file_dialog_result("folder") {
             self.settings.folder = path.to_string_lossy().into_owned();
@@ -487,6 +659,9 @@ impl App for LsfgApp {
                     .w_fill()
                     .response();
                 delayed_tooltip(ui, &input_resp, "Input video file to interpolate.");
+                if input_resp.submitted() {
+                    self.do_probe();
+                }
                 if ui.button("Browse").clicked() {
                     ui.show_file_dialog(
                         "input",
@@ -510,6 +685,83 @@ impl App for LsfgApp {
                 delayed_tooltip(ui, &upscale_resp, "Scale the encoded output up after interpolation.");
             });
 
+            let queue_heading_resp = ui.heading("Queue").response();
+            delayed_tooltip(ui, &queue_heading_resp, "Add videos to process one after another with the current settings. Press Generate to start; each finished video automatically starts the next.");
+            if let Some(cur) = &self.queue_current {
+                let name = Path::new(cur)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| cur.clone());
+                ui.text(format!("Processing: {name}")).muted().truncate_middle();
+            }
+            let mut remove_idx: Option<usize> = None;
+            for i in 0..self.queue.len() {
+                let item = self.queue[i].clone();
+                let name = Path::new(&item)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| item.clone());
+                ui.row().gap(8).children(|ui| {
+                    ui.text(format!("{}. {name}", i + 1)).truncate_middle();
+                    if ui.button("Remove").clicked() {
+                        remove_idx = Some(i);
+                    }
+                });
+            }
+            if let Some(idx) = remove_idx {
+                self.queue.remove(idx);
+            }
+            if self.queue.is_empty() && self.queue_current.is_none() {
+                ui.text("Queue empty — add a video below.").muted();
+            }
+            ui.row().w_fill().gap(8).children(|ui| {
+                let queue_resp = ui.text_input(&mut self.queue_text)
+                    .placeholder("/path/to/video.mp4")
+                    .w_fill()
+                    .response();
+                delayed_tooltip(ui, &queue_resp, "Type or paste a video path, then press Add (or Browse).");
+                if ui.button("Browse").clicked() {
+                    ui.show_file_dialog(
+                        "queue-add",
+                        FileDialog::open_file()
+                            .title("Add video to queue")
+                            .filter("Video", &["mp4", "mkv", "webm", "avi", "mov", "m4v"]),
+                    );
+                }
+                if ui.button("Add").clicked() {
+                    let p = std::mem::take(&mut self.queue_text);
+                    self.queue_add(p);
+                }
+            });
+            if !self.queue.is_empty() {
+                ui.flow().gap(8).children(|ui| {
+                    if ui.button("Clear queue").clicked() {
+                        self.queue.clear();
+                    }
+                });
+            }
+
+            });
+
+            ui.card().children(|ui| {
+            ui.heading("Appearance");
+            ui.flow().gap(12).children(|ui| {
+                ui.text("Layout");
+                let layout_resp = ui.select(&mut self.settings.layout, &string_options(LAYOUTS)).response();
+                delayed_tooltip(ui, &layout_resp, "Layout: Minimal hides the Benchmark, Advanced and Engine sections and the temp folder picker; Advanced shows everything. Your choice is saved when the app closes.");
+                ui.text("Theme");
+                let theme_resp = ui.select(&mut self.settings.theme, &string_options(THEMES)).response();
+                delayed_tooltip(ui, &theme_resp, "Dark or Light UI theme, applied immediately.");
+                if theme_resp.changed() {
+                    let (light, dark) = app_themes();
+                    ui.set_themes(light, dark);
+                    ui.set_appearance(if self.settings.theme == "light" {
+                        Appearance::Light
+                    } else {
+                        Appearance::Dark
+                    });
+                }
+            });
             });
 
             ui.card().children(|ui| {
@@ -527,6 +779,7 @@ impl App for LsfgApp {
                     );
                 }
             });
+            if self.settings.layout != "minimal" {
             ui.row().w_fill().gap(8).children(|ui| {
                 let tmp_resp = ui.text_input(&mut self.settings.tmp_dir)
                     .placeholder("Temp folder (default: home)")
@@ -540,6 +793,7 @@ impl App for LsfgApp {
                     );
                 }
             });
+            }
             let output_name_resp = ui.text_input(&mut self.settings.output_name)
                 .placeholder("Output filename (auto)")
                 .response();
@@ -591,22 +845,6 @@ impl App for LsfgApp {
                 });
             }
             ui.flow().gap(8).children(|ui| {
-                ui.text("Width");
-                let width_resp = ui.text_input(&mut self.settings.width).placeholder("auto").w(90).response();
-                delayed_tooltip(ui, &width_resp, "Output width in pixels. Leave auto to use the probed source width.");
-                ui.text("Height");
-                let height_resp = ui.text_input(&mut self.settings.height).placeholder("auto").w(90).response();
-                delayed_tooltip(ui, &height_resp, "Output height in pixels. Leave auto to use the probed source height.");
-                ui.text("FPS");
-                let fps_resp = ui.text_input(&mut self.settings.fps).placeholder("auto").w(80).response();
-                delayed_tooltip(ui, &fps_resp, "Source frame rate. Leave auto to use the probed value; output is fps × multiplier.");
-                let probe_resp = ui.button("Probe").response();
-                delayed_tooltip(ui, &probe_resp, "Read width, height and frame rate from the input video with ffprobe.");
-                if probe_resp.clicked() {
-                    self.do_probe();
-                }
-            });
-            ui.flow().gap(8).children(|ui| {
                 ui.text("Flow");
                 let slider = ui.slider(&mut self.settings.flow, 0.25..=1.0).w_fill().response();
                 delayed_tooltip(ui, &slider, "Flow scale: how much motion the generator expects. Lower is faster; 0.5 is the default.");
@@ -621,22 +859,31 @@ impl App for LsfgApp {
                     }
                     self.flow_text = format!("{:.2}", self.settings.flow);
                 }
+                ui.text("0.25 - 1.00").muted();
             });
             if self.settings.upscale {
                 ui.row().gap(8).children(|ui| {
                     ui.text("Upscale to");
                     let mut ut = self.effective_upscale_to();
-                    let _disabled: Vec<u32> = match &self.probed {
-                        Some(p) => UPSCALE_TOS
+                    // Only heights strictly above the source are
+                    // selectable; at/under source height isn't offered.
+                    let source_h = self.source_height();
+                    let allowed: Vec<(u32, &str)> = if source_h > 0 {
+                        UPSCALE_TOS
                             .iter()
-                            .map(|(v, _)| *v)
-                            .filter(|v| *v <= p.height)
-                            .collect(),
-                        None => Vec::new(),
+                            .copied()
+                            .filter(|(v, _)| *v > source_h)
+                            .collect()
+                    } else {
+                        UPSCALE_TOS.to_vec()
                     };
-                    let upscale_resp = ui.select(&mut ut, &UPSCALE_TOS).response();
-                    delayed_tooltip(ui, &upscale_resp, "Height the finished video is scaled up to; only heights above the source can be chosen.");
-                    self.settings.upscale_to = ut.to_string();
+                    if allowed.is_empty() {
+                        ui.text("Source is already at the highest option").muted();
+                    } else {
+                        let upscale_resp = ui.select(&mut ut, &allowed).response();
+                        delayed_tooltip(ui, &upscale_resp, "Height the finished video is scaled up to; only heights above the source can be chosen.");
+                        self.settings.upscale_to = ut.to_string();
+                    }
                 });
             }
 
@@ -648,26 +895,27 @@ impl App for LsfgApp {
                 let performance_resp = ui.checkbox(&mut self.settings.performance, "Performance mode")
                     .disabled(self.settings.model == "4.0").response();
                 delayed_tooltip(ui, &performance_resp, "Performance shader variants: faster generation at slightly lower quality. Not available in LSFG 4.0.");
-                let audio_resp = ui.checkbox(&mut self.settings.audio, "Copy audio").response();
-                delayed_tooltip(ui, &audio_resp, "Copy the source audio track unchanged into the output video.");
-                let scene_resp = ui.checkbox(&mut self.settings.scene_detect, "Scene detection").response();
-                delayed_tooltip(ui, &scene_resp, "Hold the current frame across a cut instead of interpolating, avoiding ghosting.");
-            });
-            ui.flow().gap(12).children(|ui| {
                 if cfg!(target_os = "linux") {
-                    let vaapi_resp = ui.checkbox(&mut self.settings.vaapi, "GPU encode (VA-API)").response();
-                    delayed_tooltip(ui, &vaapi_resp, "Encode on the GPU with VA-API (Linux only); usually faster than software x264.");
-                    let gpu_upscale_resp = ui.checkbox(&mut self.settings.gpu_upscale, "GPU upscale (VA-API)").response();
-                    delayed_tooltip(ui, &gpu_upscale_resp, "Perform output upscaling on the GPU with VA-API (Linux only, needs GPU encode).");
+                    let vaapi_resp = ui.checkbox(&mut self.settings.vaapi, "GPU encode").response();
+                    delayed_tooltip(ui, &vaapi_resp, "Encode on the GPU using VA-API (Linux only); usually faster than software x264.");
+                    let gpu_upscale_resp = ui.checkbox(&mut self.settings.gpu_upscale, "GPU upscale").response();
+                    delayed_tooltip(ui, &gpu_upscale_resp, "Perform output upscaling on the GPU using VA-API (Linux only, needs GPU encode).");
                 }
                 if !is_mac {
                     let shm_resp = ui.checkbox(&mut self.settings.shm, "Shared memory (input)").response();
                     delayed_tooltip(ui, &shm_resp, "Decode into a shared input file so decode, generation and encode overlap.");
-                    let sequential_resp = ui.checkbox(&mut self.settings.sequential, "Sequential stages").response();
-                    delayed_tooltip(ui, &sequential_resp, "Run decode, generation and encode one after another using full shared files instead of overlapping.");
                 }
-                let preview_resp = ui.checkbox(&mut self.settings.preview, "Live preview (CPU)").response();
-                delayed_tooltip(ui, &preview_resp, "Show a low-frame-rate preview still while generating.");
+            });
+            ui.separator();
+            ui.flow().gap(12).children(|ui| {
+                let audio_resp = ui.checkbox(&mut self.settings.audio, "Copy audio").response();
+                delayed_tooltip(ui, &audio_resp, "Copy the source audio track unchanged into the output video.");
+                let scene_resp = ui.checkbox(&mut self.settings.scene_detect, "Scene detection").response();
+                delayed_tooltip(ui, &scene_resp, "Hold the current frame across a cut instead of interpolating, avoiding ghosting.");
+                let preview_resp = ui.checkbox(&mut self.settings.preview, "Live preview").response();
+                delayed_tooltip(ui, &preview_resp, "Show a low-frame-rate preview still while generating (CPU-rendered).");
+                let watermark_resp = ui.checkbox(&mut self.settings.watermark, "lsfg-vfi watermark").response();
+                delayed_tooltip(ui, &watermark_resp, "Burn a small semi-transparent 'lsfg-vfi' text watermark into the bottom-right corner of output frames.");
             });
             if self.settings.preview {
                 ui.row().gap(8).children(|ui| {
@@ -693,6 +941,7 @@ impl App for LsfgApp {
 
 
 
+            if self.settings.layout != "minimal" {
             ui.card().children(|ui| {
             ui.heading("Benchmark");
             ui.flow().gap(8).children(|ui| {
@@ -708,8 +957,8 @@ impl App for LsfgApp {
                 .muted();
 
             });
-
-            if !cfg!(windows) {
+            }
+            if self.settings.layout != "minimal" && !cfg!(windows) && !cfg!(target_os = "macos") {
             ui.card().children(|ui| {
             ui.heading("Advanced");
             ui.flow().gap(12).children(|ui| {
@@ -730,9 +979,27 @@ impl App for LsfgApp {
                     .response();
                 delayed_tooltip(ui, &gpu_resp, "Vulkan device name (e.g. Intel(R) UHD Graphics 620) or PCI id (e.g. 8086:3e9b).");
             }
+            ui.flow().gap(8).children(|ui| {
+                ui.text("Width");
+                let width_resp = ui.text_input(&mut self.settings.width).placeholder("auto").w(90).response();
+                delayed_tooltip(ui, &width_resp, "Output width in pixels. Leave auto to use the probed source width.");
+                ui.text("Height");
+                let height_resp = ui.text_input(&mut self.settings.height).placeholder("auto").w(90).response();
+                delayed_tooltip(ui, &height_resp, "Output height in pixels. Leave auto to use the probed source height.");
+                ui.text("FPS");
+                let fps_resp = ui.text_input(&mut self.settings.fps).placeholder("auto").w(80).response();
+                delayed_tooltip(ui, &fps_resp, "Source frame rate. Leave auto to use the probed value; output is fps × multiplier.");
+                let probe_resp = ui.button("Probe").response();
+                delayed_tooltip(ui, &probe_resp, "Read width, height and frame rate from the input video with ffprobe.");
+                if probe_resp.clicked() {
+                    self.do_probe();
+                }
+            });
+
             });
             }
 
+            if self.settings.layout != "minimal" {
             ui.card().children(|ui| {
             ui.heading("Engine");
             // In the universal Engine card (not the Linux/mac-only
@@ -766,45 +1033,20 @@ impl App for LsfgApp {
                 self.log("[detect] refreshed");
             }
             });
-
+            }
           });
 
           ui.column().w_fill().h_fill().p(16).gap(10).children(|ui| {
-            ui.progress(self.progress);
-            ui.row().gap(8).children(|ui| {
-                let generate_resp = ui.button("Generate").primary().response();
-                delayed_tooltip(ui, &generate_resp, "Start interpolation with the current settings.");
-                if generate_resp.clicked() {
-                    let waker = ui.waker();
-                    self.start_run(waker);
-                }
-                let stop_resp = ui.button("Stop").response();
-                delayed_tooltip(ui, &stop_resp, "Stop the running job.");
-                if stop_resp.clicked() && self.running {
-                    self.log("[run] stopping...");
-                    // Benchmarks poll this flag between/within trials;
-                    // pipelines just get their children killed below.
-                    self.bench_stop.store(true, Ordering::SeqCst);
-                    kill_pids(&self.pids);
-                }
-            });
             if self.settings.preview {
                 if let Some(bmp) = &self.preview {
                     ui.image(bmp).size(420, 236);
                 }
             }
-            ui.row().gap(8).children(|ui| {
-                ui.text("Log").muted();
-                let export_resp = ui.button("Export log…").response();
-                delayed_tooltip(ui, &export_resp, "Save the current log to a text file.");
-                if export_resp.clicked() {
-                    ui.show_file_dialog(
-                        "export-log",
-                        FileDialog::save_file()
-                            .file_name("lsfg-vfi-log.txt")
-                            .filter("Text", &["txt"]),
-                    );
+            ui.row().w_fill().gap(8).children(|ui| {
+                if self.settings.layout != "minimal" {
+                    ui.text("Log").muted();
                 }
+                ui.spacer();
                 if self.resource_on && !self.resource_text.is_empty() {
                     ui.text(self.resource_text.clone()).muted();
                 }
@@ -820,9 +1062,81 @@ impl App for LsfgApp {
             if jump {
                 ui.scroll_to_end(&log_area);
             }
+            // Floating Copy button inside the log rectangle's
+            // bottom-right corner (always visible, both layouts).
+            // Export log lives in the bottom button row instead.
+            {
+                let rect = log_area.rect();
+                let est_w: f32 = 44.0;
+                let est_h: f32 = 40.0;
+                let ox = (rect.x + rect.w - est_w - 4.0).max(rect.x + 4.0);
+                let oy = (rect.y + rect.h - est_h - 8.0).max(rect.y + 4.0);
+                ui.overlay(Place::At(ox, oy))
+                    .p(4)
+                    .bg_surface()
+                    .bordered()
+                    .rounded_md()
+                    .children(|ui| {
+                        ui.row().gap(8).children(|ui| {
+                            ui.copy_button(self.log.join("\n"));
+                        });
+                    });
+            }
+            let bar = ui.progress(self.progress);
+            if self.run_failed {
+                bar.tone(Tone::Danger);
+            } else if self.last_output.is_some() {
+                bar.tone(Tone::Success);
+            } else {
+                drop(bar);
+            }
+            ui.row().w_fill().gap(8).children(|ui| {
+                let generate_resp = ui.button("Generate").primary().response();
+                delayed_tooltip(ui, &generate_resp, "Start interpolation with the current settings.");
+                if generate_resp.clicked() {
+                    let waker = ui.waker();
+                    self.start_run(waker);
+                }
+                let stop_resp = ui.button("Stop").response();
+                delayed_tooltip(ui, &stop_resp, "Stop the running job.");
+                if stop_resp.clicked() && self.running {
+                    self.log("[run] stopping...");
+                    // Benchmarks poll this flag between/within trials;
+                    // pipelines just get their children killed below.
+                    self.bench_stop.store(true, Ordering::SeqCst);
+                    kill_pids(&self.pids);
+                }
+                if let Some(out_path) = self.last_output.clone() {
+                    let open_resp = ui.button("Open video").response();
+                    delayed_tooltip(ui, &open_resp, "Open the finished video in your default player.");
+                    if open_resp.clicked() {
+                        // Only failures are logged; a successful launch
+                        // (player window opening) is visible enough.
+                        if let Err(e) = open_in_default_player(&out_path) {
+                            self.log(format!("[run] open video failed: {e}"));
+                        }
+                    }
+                }
+                ui.spacer();
+                if self.settings.layout != "minimal" {
+                    let export_resp = ui.button("Export log…").response();
+                    delayed_tooltip(ui, &export_resp, "Save the current log to a text file.");
+                    if export_resp.clicked() {
+                        ui.show_file_dialog(
+                            "export-log",
+                            FileDialog::save_file()
+                                .file_name("lsfg-vfi-log.txt")
+                                .filter("Text", &["txt"]),
+                        );
+                    }
+                }
+            });
           });
         });
 
+        // Keep the persisted copy in sync with runtime-only toggles
+        // that live outside Settings (resource usage readout).
+        self.settings.resource_usage = self.resource_on;
         if self.saved_snapshot.as_ref() != Some(&self.settings) {
             let mut to_save = self.settings.clone();
             if !self.settings.remember_input {
@@ -907,6 +1221,13 @@ impl LsfgApp {
     }
 }
 
+fn app_themes() -> (Theme, Theme) {
+    let mut dark = Theme::dark();
+    dark.tooltip = Color::hex(0x27272a);
+    dark.tooltip_foreground = Color::hex(0xf4f4f5);
+    (Theme::light(), dark)
+}
+
 fn main() -> Result<(), cpui::Error> {
     let detected = backend::detect();
     let mut app_settings = settings::load().unwrap_or_default();
@@ -930,6 +1251,8 @@ fn main() -> Result<(), cpui::Error> {
         app_settings.low_mem = detected.low_mem;
     }
     let flow_text_init = format!("{:.2}", app_settings.flow);
+    let resource_on_init =
+        app_settings.resource_usage && !cfg!(windows) && !cfg!(target_os = "macos");
     let mut app = LsfgApp {
         settings: app_settings,
         saved_snapshot: None,
@@ -941,30 +1264,54 @@ fn main() -> Result<(), cpui::Error> {
         running: false,
         pids: Arc::new(Mutex::new(Vec::new())),
         bench_stop: Arc::new(AtomicBool::new(false)),
+        queue: Vec::new(),
+        queue_current: None,
+        last_output: None,
+        run_failed: false,
+        scale_calibrated: false,
+        queue_text: String::new(),
+        queue_saved_output_name: None,
         progress: 0.0,
         log: Vec::new(),
         preview: None,
         mon_rx: None,
         flow_text: flow_text_init,
         log_seen: 0,
-        resource_on: !cfg!(windows) && !cfg!(target_os = "macos"),
+        resource_on: resource_on_init,
         resource_text: String::new(),
         output_edited: false,
     };
     app.log("[bridge] lsfg-vfi (CPUI) started");
+    // Probe a remembered input up front so height-dependent UI
+    // (e.g. Upscale-to options) is correct from the first frame.
+    if !app.settings.input.trim().is_empty() {
+        app.do_probe();
+    }
     if std::env::var_os("LSFG_CPUI_AUTORUN").is_some() {
         app.pending_run = true;
+    }
+    // Optional headless/scripted queue seeding (PATH-like separator).
+    if let Some(q) = std::env::var_os("LSFG_CPUI_QUEUE") {
+        for p in std::env::split_paths(&q) {
+            app.queue_add(p.to_string_lossy().into_owned());
+        }
     }
     if std::env::var_os("LSFG_CPUI_BENCH").is_some() {
         app.pending_bench = true;
     }
-    // Dark theme with dark tooltips: CPUI's stock dark theme uses a light
-    // tooltip popup, which is hard to read over the dark UI.
-    let mut theme = Theme::dark();
-    theme.tooltip = Color::hex(0x27272a);
-    theme.tooltip_foreground = Color::hex(0xf4f4f5);
+    // Stock grey dark/light themes (Appearance setting), both
+    // registered so the Theme selector can switch live. Dark also
+    // gets dark tooltips (CPUI's stock dark theme uses a light
+    // tooltip popup, hard to read over the dark UI).
+    let dark = app.settings.theme != "light";
+    let (light_theme, dark_theme) = app_themes();
+    // Zoom calibration for the forced-X11 AppRun case happens on the
+    // first ui() frame (see scale_calibrated there).
     cpui::run(
-        Options::new("lsfg-vfi").size(1100, 760).appearance(Appearance::Dark).theme(theme),
+        Options::new("lsfg-vfi")
+            .size(1100, 760)
+            .appearance(if dark { Appearance::Dark } else { Appearance::Light })
+            .themes(light_theme, dark_theme),
         app,
     )
 }

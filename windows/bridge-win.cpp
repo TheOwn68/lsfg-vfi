@@ -103,6 +103,7 @@ Options parseArgs(int argc, char** argv) {
         else if (arg == "--no-fp16") opts.fp16 = false;
         else if (arg == "--scene-detect") opts.sceneDetect = true;
         else if (arg == "--advanced-log") opts.advancedLog = true;
+        else if (arg == "--big-pipes") { /* Linux-only; ignore on Windows. */ }
         else if (arg == "--shm-in") opts.shmIn = value("--shm-in");
         else if (arg == "--shm-out") opts.shmOut = value("--shm-out");
         else if (arg == "--frame-count") opts.frameCount = std::stoull(value("--frame-count"));

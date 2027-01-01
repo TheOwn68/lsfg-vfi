@@ -5,8 +5,8 @@ set -euo pipefail
 
 APP="$HOME/.local/bin/lsfg-vfi.AppImage"
 if [ ! -f "$APP" ]; then
-  APP="$(find "$(dirname "$0")/src-tauri/target/release/bundle/appimage" \
-    -maxdepth 1 -name 'lsfg-vfi_*.AppImage' -print -quit 2>/dev/null || true)"
+  APP="$(find "$(dirname "$0")/dist-appimage" \
+    -maxdepth 1 -name 'lsfg-vfi-cpui-*.AppImage' -print -quit 2>/dev/null || true)"
 fi
 if [ -z "$APP" ] || [ ! -f "$APP" ]; then
   echo "No AppImage found. Run ./scripts/install.sh first." >&2

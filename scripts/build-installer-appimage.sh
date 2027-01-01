@@ -41,8 +41,8 @@ chmod +x "$STAGE/install.sh"
 cp "$ROOT/installer/lsfg-vfi-installer.desktop" "$STAGE/usr/share/applications/lsfg-vfi-installer.desktop"
 # appimagetool wants a desktop file (and matching icon) at the AppDir root.
 cp "$ROOT/installer/lsfg-vfi-installer.desktop" "$STAGE/lsfg-vfi-installer.desktop"
-cp "$ROOT/src-tauri/icons/icon.png" "$STAGE/usr/share/icons/hicolor/512x512/apps/lsfg-vfi.png"
-cp "$ROOT/src-tauri/icons/icon.png" "$STAGE/lsfg-vfi.png"
+cp "$ROOT/assets/icons/icon.png" "$STAGE/usr/share/icons/hicolor/512x512/apps/lsfg-vfi.png"
+cp "$ROOT/assets/icons/icon.png" "$STAGE/lsfg-vfi.png"
 
 ARCH=x86_64 "$TOOL" "$STAGE" "$OUT" -u fail >/dev/null 2>&1 \
   || ARCH=x86_64 "$TOOL" "$STAGE" "$OUT"

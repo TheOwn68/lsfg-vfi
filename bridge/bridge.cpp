@@ -1,5 +1,5 @@
 // lsfg-vfi bridge — feeds raw RGBA frames through lsfg-vk frame generation.
-// Original code (MIT). Calls the user-installed lsfg-vk pipeline library.
+// Original code (GPL-3.0-or-later). Calls the user-installed lsfg-vk pipeline library.
 // No lsfg-vk source is contained in this repository.
 
 #include <lsfg-vk/lsfgvk.hpp>

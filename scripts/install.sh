@@ -78,13 +78,13 @@ fi
 # Find the source root. The script ships two ways:
 #   - in the repo at scripts/install.sh  → repo root is the parent folder
 #   - standalone release asset          → fetch the repo into the cache
-# Detect by the presence of the Makefile (what `make` actually needs), not by
-# package.json alone — a stray package.json in a parent folder must not make
-# us treat a random directory as the repo root (issue #9).
+# Detect by the presence of the Makefile (what `make` actually needs) —
+# a stray Makefile in a parent folder must not make us treat a random
+# directory as the repo root (issue #9).
 ROOT=""
-if [ -f "$SCRIPT_DIR/Makefile" ] && [ -f "$SCRIPT_DIR/package.json" ]; then
+if [ -f "$SCRIPT_DIR/Makefile" ]; then
   ROOT="$SCRIPT_DIR"
-elif [ -f "$SCRIPT_DIR/../Makefile" ] && [ -f "$SCRIPT_DIR/../package.json" ]; then
+elif [ -f "$SCRIPT_DIR/../Makefile" ]; then
   ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 fi
 
@@ -510,7 +510,7 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications"
 cp "$ROOT/cpui/target/release/lsfg-vfi-cpui" "$APPDIR/usr/bin/lsfg-vfi-cpui"
 cp "$ROOT/build/bridge" "$APPDIR/usr/bin/bridge"
 chmod +x "$APPDIR/usr/bin/lsfg-vfi-cpui" "$APPDIR/usr/bin/bridge"
-ICONS="$ROOT/src-tauri/icons"
+ICONS="$ROOT/assets/icons"
 for sz in 32 128 256 512; do
   case "$sz" in
     32)  src_icon="$ICONS/32x32.png" ;;
@@ -523,7 +523,7 @@ for sz in 32 128 256 512; do
   cp "$src_icon" "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps/lsfg-vfi.png"
 done
 [ -f "$ICONS/icon.png" ] && cp "$ICONS/icon.png" "$APPDIR/lsfg-vfi.png"
-printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"\n' > "$APPDIR/AppRun"
+printf '#!/bin/sh\nif [ -n "$WAYLAND_DISPLAY" ]; then exec env -u WAYLAND_DISPLAY WINIT_UNIX_BACKEND=x11 LSFG_FORCE_X11=1 "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"; fi\nexec "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"\n' > "$APPDIR/AppRun"
 chmod +x "$APPDIR/AppRun"
 printf '[Desktop Entry]\nType=Application\nName=lsfg-vfi\nGenericName=Video frame interpolation\nComment=Fast video frame interpolation using lsfg-vk\nExec=lsfg-vfi-cpui\nIcon=lsfg-vfi\nTerminal=false\nCategories=AudioVideo;\n' \
   > "$APPDIR/io.github.theown68.lsfg-vfi.desktop"
@@ -539,7 +539,7 @@ cat > "$APPDIR/usr/share/metainfo/io.github.theown68.lsfg-vfi.appdata.xml" <<'EO
     <p>Fast video frame interpolation for your own videos using the Lossless Scaling frame generation engine (lsfg-vk) via Vulkan. Decode, generate intermediate frames, and encode — all on the GPU where it matters, with a native desktop GUI.</p>
   </description>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <developer id="io.github.theown68"><name>TheOwn68</name></developer>
   <url type="homepage">https://github.com/TheOwn68/lsfg-vfi</url>
   <launchable type="desktop-id">io.github.theown68.lsfg-vfi.desktop</launchable>
@@ -547,6 +547,8 @@ cat > "$APPDIR/usr/share/metainfo/io.github.theown68.lsfg-vfi.appdata.xml" <<'EO
   <content_rating type="oars-1.1"/>
 </component>
 EOF
+mkdir -p "$APPDIR/usr/share/licenses/lsfg-vfi"
+cp "$ROOT/LICENSE" "$APPDIR/usr/share/licenses/lsfg-vfi/LICENSE"
 mkdir -p "$ROOT/dist-appimage"
 APP="$ROOT/dist-appimage/lsfg-vfi-cpui-${VERSION}-x86_64.AppImage"
 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --appimage-extract-and-run "$APPDIR" "$APP"

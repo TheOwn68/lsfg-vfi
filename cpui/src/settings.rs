@@ -36,7 +36,6 @@ pub struct Settings {
     pub audio: bool,
     pub vaapi: bool,
     pub shm: bool,
-    pub sequential: bool,
     pub gpu_decode: bool,
     pub scene_detect: bool,
     pub big_pipes: bool,
@@ -48,6 +47,31 @@ pub struct Settings {
     /// Print computer/video/run specs at the start of every run's log.
     #[serde(default)]
     pub advanced_log: bool,
+    /// Burn a small "lsfg-vfi" text watermark into output frames.
+    #[serde(default)]
+    pub watermark: bool,
+    /// Layout: "minimal" hides the Benchmark/Advanced/Engine sections
+    /// and the temp folder picker; "advanced" shows everything.
+    #[serde(default = "default_layout")]
+    pub layout: String,
+    /// UI theme: "dark" (default) or "light". Applied at startup.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Show the app resource-usage readout next to the log.
+    #[serde(default = "default_true")]
+    pub resource_usage: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_layout() -> String {
+    "minimal".to_string()
+}
+
+fn default_theme() -> String {
+    "dark".to_string()
 }
 
 fn default_model() -> String {
@@ -96,7 +120,6 @@ impl Default for Settings {
             audio: true,
             vaapi: false,
             shm: true,
-            sequential: false,
             gpu_decode: false,
             scene_detect: false,
             big_pipes: false,
@@ -106,6 +129,10 @@ impl Default for Settings {
             gpu_override: false,
             remember_input: false,
             advanced_log: false,
+            watermark: false,
+            layout: default_layout(),
+            theme: default_theme(),
+            resource_usage: true,
         }
     }
 }

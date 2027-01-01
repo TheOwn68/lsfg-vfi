@@ -115,10 +115,19 @@ if [ "$MODE" = "--build" ]; then
     cp "$ROOT/target/release/lsfg-vfi-cpui" "$APPDIR/usr/bin/lsfg-vfi-cpui"
     cp "$BRIDGE_SRC" "$APPDIR/usr/bin/bridge"
     chmod +x "$APPDIR/usr/bin/lsfg-vfi-cpui" "$APPDIR/usr/bin/bridge"
-    ICON_SRC="$ROOT/../lsfg-vfi/src-tauri/icons/128x128.png"
+    ICON_SRC="$ROOT/../lsfg-vfi/assets/icons/128x128.png"
     [ -f "$ICON_SRC" ] && cp "$ICON_SRC" "$APPDIR/lsfg-vfi.png" \
         && cp "$ICON_SRC" "$APPDIR/usr/share/icons/hicolor/128x128/apps/lsfg-vfi.png"
-    printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"\n' > "$APPDIR/AppRun"
+    for sz in 32 256 512; do
+        case "$sz" in
+            32)  src_icon="$ROOT/../lsfg-vfi/assets/icons/32x32.png" ;;
+            256) src_icon="$ROOT/../lsfg-vfi/assets/icons/128x128@2x.png" ;;
+            512) src_icon="$ROOT/../lsfg-vfi/assets/icons/icon.png" ;;
+        esac
+        [ -f "$src_icon" ] && mkdir -p "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps" \
+            && cp "$src_icon" "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps/lsfg-vfi.png"
+    done
+    printf '#!/bin/sh\nif [ -n "$WAYLAND_DISPLAY" ]; then exec env -u WAYLAND_DISPLAY WINIT_UNIX_BACKEND=x11 LSFG_FORCE_X11=1 "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"; fi\nexec "$(dirname "$0")/usr/bin/lsfg-vfi-cpui" "$@"\n' > "$APPDIR/AppRun"
     chmod +x "$APPDIR/AppRun"
     printf '[Desktop Entry]\nType=Application\nName=lsfg-vfi\nGenericName=Video frame interpolation\nComment=Fast video frame interpolation using lsfg-vk\nExec=lsfg-vfi-cpui\nIcon=lsfg-vfi\nTerminal=false\nCategories=AudioVideo;\n' \
         > "$APPDIR/io.github.theown68.lsfg-vfi.desktop"
@@ -134,7 +143,7 @@ if [ "$MODE" = "--build" ]; then
     <p>Fast video frame interpolation for your own videos using the Lossless Scaling frame generation engine (lsfg-vk) via Vulkan. Decode, generate intermediate frames, and encode — all on the GPU where it matters, with a native desktop GUI.</p>
   </description>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <developer id="io.github.theown68"><name>TheOwn68</name></developer>
   <url type="homepage">https://github.com/TheOwn68/lsfg-vfi</url>
   <launchable type="desktop-id">io.github.theown68.lsfg-vfi.desktop</launchable>
@@ -142,6 +151,8 @@ if [ "$MODE" = "--build" ]; then
   <content_rating type="oars-1.1"/>
 </component>
 EOF
+    mkdir -p "$APPDIR/usr/share/licenses/lsfg-vfi"
+    cp "$ROOT/../lsfg-vfi/LICENSE" "$APPDIR/usr/share/licenses/lsfg-vfi/LICENSE" 2>/dev/null || true
     mkdir -p "$ROOT/dist-appimage"
     APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "$APPDIR" "$ROOT/dist-appimage/$APPIMAGE_NAME"
 fi

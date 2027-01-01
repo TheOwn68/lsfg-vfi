@@ -45,14 +45,14 @@ Windows interpolation ran at roughly 40 fps on a 852×480 2× test clip; upscale
 
 ⚠️ The Windows bridge is derived from the GPL-3.0 lsfg-vk Windows fork. The zip includes the GPL license and a `SOURCE` folder with our bridge source and the patched fork files; the rest of the fork source is at <https://github.com/56TR/lsfg-vk-windows>.
 
-## macOS beta
+## macOS
 
-A macOS build is available as a **beta** release asset:
-`lsfg-vfi-1.4.1-macos-x86_64-beta.zip` (Intel, tested) and
-`lsfg-vfi-1.4.1-macos-arm64-UNTESTED-beta.zip` (Apple Silicon, **not tested** —
-no Apple Silicon hardware was available during development).
+Stable build for Intel Macs: `lsfg-vfi-1.8.0-macos-x86_64.zip`.
+Apple Silicon builds are available as a separate prerelease
+(`lsfg-vfi-1.8.0-macos-arm64-UNTESTED.zip`) — they build and package
+identically but have not yet been run on Apple Silicon hardware.
 
-Verified on an Intel Mac (MacBookPro15,2, Intel UHD Graphics 620, MoltenVK 1.4.2, macOS 26.7.3): a 240-frame 852×480 clip interpolated to 480 frames and encoded to H.264. Apple Silicon support is unverified.
+Verified on an Intel Mac (MacBookPro15,2, Intel UHD Graphics 620, MoltenVK 1.4.363, macOS 26.7.3): full GUI interpolation run, benchmark sweep, and bridge runs all pass. Note generation via MoltenVK on this iGPU is much slower than native Vulkan on Linux (~12 fps input at 480p).
 
 You need:
 
@@ -65,9 +65,11 @@ brew install vulkan-loader molten-vk ffmpeg
 
 - Your own **Lossless.dll** from Lossless Scaling (not bundled). The macOS bridge uses the GPL lsfg-vk Windows-fork backend and reads shaders from `Lossless.dll`; the v2 `lsfg-vk.dll` is not used here.
 
-Install:
+Install (easiest: double-click `Install.command` in the zip — it installs
+the Homebrew dependencies, copies the app to `/Applications`, and clears
+quarantine), or manually:
 
-1. Download and unzip the macOS beta zip.
+1. Download and unzip the macOS zip.
 2. Move `lsfg-vfi.app` to `/Applications` or `~/Applications`.
 3. The build is unsigned, so clear quarantine if Gatekeeper blocks launch:
 
@@ -76,14 +78,12 @@ xattr -dr com.apple.quarantine /Applications/lsfg-vfi.app
 open /Applications/lsfg-vfi.app
 ```
 
-4. In the app, set **Advanced settings → lsfg-vk.dll** to the full path of your `Lossless.dll`. The field label is shared with other platforms; on macOS it expects `Lossless.dll`.
+4. In the app, set **Engine → lsfg-vk.dll** to the full path of your `Lossless.dll`. The field label is shared with other platforms; on macOS it expects `Lossless.dll`. (Engine is under the Advanced layout — switch Layout to Advanced in the Appearance section if it's hidden.)
 5. Pick a video and run Generate. Encoding uses VideoToolbox (`h264_videotoolbox`, with software fallback).
 
-⚠️ This is a beta: **not all features were tested on macOS**. Scene detection, audio muxing and other advanced options verified only in limited bridge tests — report anything broken.
+The macOS app bundle links the Homebrew Vulkan loader and finds FFmpeg via PATH or standard Homebrew locations. The zip includes the GPL license, install notes, and a `SOURCE` folder with the macOS bridge source and the vendored GPL fork backend sources used to build it.
 
-⚠️ The macOS app bundle links the Homebrew Vulkan loader and finds FFmpeg via PATH or standard Homebrew locations. The zip includes the GPL license, beta notes, and a `SOURCE` folder with the macOS bridge source and the vendored GPL fork backend sources used to build it.
-
-## Native CPUI build (Linux and Windows)
+## Native CPUI build (Linux, Windows and macOS)
 
 A native Rust GUI port lives in [`cpui/`](cpui/README.md), built on
 [CPUI](https://github.com/DEEIX-AI/cpui) instead of Tauri/WebView. It renders on the
@@ -112,8 +112,7 @@ lsfg-vfi does not include `lsfg-vk.dll`. You get it from your own copy of **Loss
 
 - FFmpeg + ffprobe with `h264_vaapi`
 - Vulkan 1.3+ + Vulkan-Hpp (headers vendored, patched for header version >= 350)
-- G++ with C++20 + LTO, plus webkit2gtk-4.1 (Tauri)
-- Bun and Node package manager for the Tauri CLI
+- G++ with C++20 + LTO
 - Rust toolchain (for the native app)
 - lsfg-vk source tree and `lsfg-vk.dll` (from your own Lossless Scaling install)
 
@@ -123,8 +122,7 @@ lsfg-vfi does not include `lsfg-vk.dll`. You get it from your own copy of **Loss
 
 ```bash
 sudo pacman -S --needed base-devel gcc pkgconf git ffmpeg \
-  vulkan-headers vulkan-loader webkit2gtk-4.1
-curl -fsSL https://bun.sh/install | bash
+  vulkan-headers vulkan-loader
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 
@@ -133,8 +131,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential g++ pkg-config git ffmpeg libvulkan-dev \
-  libwebkit2gtk-4.1-dev curl
-curl -fsSL https://bun.sh/install | bash
+  curl
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 
@@ -150,8 +147,7 @@ Then:
 
 ```bash
 sudo dnf install -y gcc-c++ pkgconf-pkg-config git ffmpeg \
-  vulkan-loader-devel vulkan-headers webkit2gtk4.1-devel curl
-curl -fsSL https://bun.sh/install | bash
+  vulkan-loader-devel vulkan-headers curl
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 
@@ -187,23 +183,10 @@ The build compiles lsfg-vk's pipeline from source because the shipped `liblsfg-v
 
 ## Native desktop app
 
-```bash
-./scripts/build-app.sh
-```
-
-This builds the bridge, stages it into the Tauri bundle, and produces an AppImage at:
-
-```
-src-tauri/target/release/bundle/appimage/lsfg-vfi_<version>_amd64.AppImage
-```
-
-The AppImage bundles the bridge and opens as a normal desktop window: no browser or server at runtime. The GUI auto-detects the DLL, ffmpeg, and ffprobe; pick a video, an output folder, and hit Generate.
-
-For development you can also run the local web GUI:
-
-```bash
-bun src/server.ts    # http://127.0.0.1:31340
-```
+Install with `./scripts/install.sh`: it builds the bridge and the native
+CPUI GUI from source and produces an AppImage (installed to
+`~/.local/bin/lsfg-vfi.AppImage`). The GUI auto-detects the DLL, ffmpeg,
+and ffprobe; pick a video, an output folder, and hit Generate.
 
 ## Performance example
 
@@ -223,21 +206,21 @@ Your numbers will vary with CPU, RAM pressure, and what else is running — clos
 
 ## Benchmark mode
 
-The desktop app's **Find best settings** button (Advanced settings) runs a 3-second sample through the real decode → bridge → encode pipeline across 20 configurations — interpolation resolution × flow scale, plus low-power encode on the four fastest — then applies the winner to the GUI.
+The desktop app's **Find best settings** button runs a 3-second sample through the real decode → bridge → encode pipeline: a warmup trial, then interpolation resolution × flow scale, flip trials for Performance mode / GPU upscale / shared memory at the fastest config, and re-checks of the top candidates (averaged), then applies the winner to the GUI. Generation and encoding throughput are measured separately (bridge timing + ffmpeg progress).
 
-| Goal | Quality floor |
+| Goal | Selection |
 |---|---|
-| Speed | any resolution or flow |
-| Balanced (default) | at least 540p, flow ≥ 0.50 |
-| Quality | full resolution, flow ≥ 0.75 |
+| Speed | fastest measured config |
+| Auto (default) | highest quality (resolution, then flow) that still reaches the required output fps on your GPU |
+| Quality | full resolution, flow ≥ 0.75, Performance mode off |
 
-On the UHD 620, Balanced typically picks 540p / flow 0.50 (~99 fps), Speed picks 480p / flow 0.25 (~113 fps), and Quality picks full-res / flow 0.75 (~33 fps). A full sweep takes about 30–60 seconds. The button is desktop-only; it is disabled in the dev web server.
+Selection is relative to measured performance, so stronger GPUs keep full resolution/high flow under Auto and weaker ones downscale automatically. A full sweep takes about 1–2 minutes.
 
 ## Upscaling and output
 
 **Interpolate frames (lsfg)** is on by default. Turn it off to do **upscale-only**: decoded frames go straight to the encoder with no bridge and no DLL required, at the source frame rate.
 
-**Upscale output** is off by default. When on, choose a target of **720p, 1080p, 1440p or 4K (2160p)**. Generation still happens at the interpolation resolution; the encoder then scales straight to the target — upscaling is the second stage, after frame generation, with no double scale.
+**Upscale output** is off by default. When on, choose a target of **720p, 1080p, 1440p, 4K (2160p) or 8K (4320p)** — only heights above the source are selectable. Note many VA-API encoders cap at 4096px, in which case the app falls back to CPU encode for 8K output. Generation still happens at the interpolation resolution; the encoder then scales straight to the target — upscaling is the second stage, after frame generation, with no double scale.
 
 **GPU upscale (VA-API)** is off by default. When on (and GPU encode is enabled), scaling uses `scale_vaapi` on the iGPU instead of FFmpeg's CPU Lanczos. On the UHD 620, 480p → 1080p scaling was ~19% faster on GPU; at 4K, GPU was 1.05 s vs 1.73 s CPU on a 3-second clip. The 4K VA-API *encode* dominates either way.
 
@@ -249,7 +232,7 @@ On the UHD 620, Balanced typically picks 540p / flow 0.50 (~99 fps), Speed picks
 
 - **Multiplier**: 2×–8× generated frames per source frame
 - **Interpolation resolution**: Full, 720p, or 480p. Lower resolutions are much faster (lsfg generates ~95 fps at 720p vs ~48 at 1080p) and the output is upscaled back to the source resolution — softer, but a good speed/quality trade
-- **Shared memory (experimental)**: frames pass through `/dev/shm` instead of pipes. It makes the bridge stage faster but runs decode → bridge → encode sequentially, so total wall-clock time is usually **worse** than the default piped concurrent pipeline. Off by default; only enable if you have a specific reason. Automatically falls back if tmpfs allocation fails
+- **Shared memory (input)**: decode writes frames to a shared-memory file so decode, generation and encode overlap. Off by default (the piped pipeline is usually faster); falls back to pipes if allocation fails
 - **Flow scale**: 0.25–1.0 (0.5 is a good default)
 - **Performance mode**: ON: on Intel iGPUs it is the difference between ~4 fps and ~100 fps
 - **FP16**: OFF: crashes on Intel UHD 620
@@ -271,7 +254,7 @@ ffmpeg -i input.mp4 -f rawvideo -pix_fmt rgba - \
 Bug reports, feature requests and pull requests are welcome at <https://github.com/TheOwn68/lsfg-vfi/issues>.
 
 - **Issues** — search existing issues first, then include your distro, GPU, Vulkan and VA-API versions, the exact settings or command used, and the full log. Reproducible reports get fixed fastest.
-- **Pull requests** — fork the repo, build with `bun install` and `make LSFG_SRC=/path/to/lsfg-vk/src`, and describe what you changed and measured. Speed claims should include wall-clock time, source resolution, multiplier and hardware.
+- **Pull requests** — fork the repo, build the bridge with `make LSFG_SRC=/path/to/lsfg-vk/src` and the GUI with `cargo build --release` in `cpui/`, and describe what you changed and measured. Speed claims should include wall-clock time, source resolution, multiplier and hardware.
 - **Keep lsfg-vk out** — never commit its DLL, source tree, or a compiled bridge. Users supply their own.
 - **Releases** — credit reporters in the release notes when their issue drove a fix.
 

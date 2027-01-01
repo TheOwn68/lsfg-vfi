@@ -138,6 +138,16 @@ pub struct RunOptions {
     pub preview: bool,
     pub preview_fps: u32,
     pub advanced_log: bool,
+    pub watermark: bool,
+}
+
+/// Output format is derived from the input: GIF in, GIF out; anything
+/// else encodes to MP4/H.264.
+fn input_is_gif(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("gif"))
+        .unwrap_or(false)
 }
 
 pub fn home() -> PathBuf {
@@ -592,6 +602,112 @@ fn register_pids(pids: &Pids, children: &[&Child]) {
     }
 }
 
+/// Open a finished video in the OS default player. On success returns
+/// the opener that worked (for logging); on failure an error string
+/// including the opener's own stderr where available.
+pub fn open_in_default_player(path: &str) -> Result<String, String> {
+    if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", path]);
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok("cmd start".to_string());
+    }
+    if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(path);
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok("open".to_string());
+    }
+    // Linux: AppImage runtime env (bundled LD_LIBRARY_PATH, mount
+    //point PATH entries) can break host opener tools silently, so
+    // strip them and prefer host binaries by absolute path. Try each
+    // opener with a short validation window: exit 0 or still-running
+    // (player launched and waiting) counts as success; a quick
+    // nonzero exit falls through to the next candidate.
+    let clean_path = std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|p| !p.contains(".mount_") && !p.contains("squashfs-root"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let candidates: &[&[&str]] = &[
+        &["/usr/bin/xdg-open"],
+        &["xdg-open"],
+        &["/usr/bin/gio", "open"],
+        &["gio", "open"],
+        &["kde-open"],
+        &["mpv"],
+    ];
+    let mut last_err = String::new();
+    for cand in candidates {
+        let mut cmd = std::process::Command::new(cand[0]);
+        cmd.args(&cand[1..])
+            .arg(path)
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("LD_PRELOAD")
+            .env_remove("APPDIR")
+            .env_remove("APPIMAGE")
+            .env_remove("ARGV0")
+            .env_remove("OWD")
+            .env("PATH", &clean_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.success() {
+                        return Ok(cand.join(" "));
+                    }
+                    let mut detail = String::new();
+                    if let Some(mut se) = child.stderr.take() {
+                        let _ = se.read_to_string(&mut detail);
+                    }
+                    let detail = detail.trim();
+                    last_err = if detail.is_empty() {
+                        format!("{} exited with {status}", cand[0])
+                    } else {
+                        format!("{} exited with {status}: {}", cand[0], detail)
+                    };
+                    break;
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        // Still running: player launched detached.
+                        return Ok(cand.join(" "));
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    break;
+                }
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        "no opener available".to_string()
+    } else {
+        last_err
+    })
+}
+
 pub fn kill_pids(pids: &Pids) {
     let list: Vec<i32> = pids.lock().map(|g| g.clone()).unwrap_or_default();
     for pid in list {
@@ -926,13 +1042,22 @@ fn preview_path() -> PathBuf {
 fn preview_encode_args(opts: &RunOptions, iw: u32, ih: u32, out_fps: f64,
                        scaled: bool, input: &str) -> Vec<String> {
     let upscale = upscale_filter(opts, scaled);
-    let main_filter = if opts.vaapi && opts.gpu_upscale && opts.upscale && opts.upscale_to > 0 {
-        let (w, h) = upscale_dims(opts);
-        format!("format=nv12,hwupload,scale_vaapi=w={w}:h={h}")
-    } else if opts.vaapi {
-        format!("{upscale}format=nv12,hwupload")
+    let wm = if opts.watermark {
+        match find_watermark_font().filter(|_| ffmpeg_has_drawtext(&opts.ffmpeg)) {
+            Some(font) => watermark_segment(&font, ih),
+            None => String::new(),
+        }
     } else {
-        format!("{upscale}format=yuv420p")
+        String::new()
+    };
+    let (uw, uh) = upscale_dims(opts);
+    let vaapi_ok = opts.vaapi && uw <= 4096 && uh <= 4096 && iw <= 4096 && ih <= 4096;
+    let main_filter = if vaapi_ok && opts.gpu_upscale && opts.upscale && opts.upscale_to > 0 {
+        format!("{wm}format=nv12,hwupload,scale_vaapi=w={uw}:h={uh}")
+    } else if vaapi_ok {
+        format!("{upscale}{wm}format=nv12,hwupload")
+    } else {
+        format!("{upscale}{wm}format=yuv420p")
     };
     let rate = if opts.preview_fps == 0 { 15 } else { opts.preview_fps };
     let filter = format!(
@@ -1021,10 +1146,12 @@ pub fn run_pipeline(opts: RunOptions, emitter: Emitter, pids: Pids) {
     let output = opts.output.clone();
     let started = Instant::now();
     match run_pipeline_inner(opts, &emitter, &pids) {
-        Ok(()) => emitter.emit(JobEvent::Done(format!(
-            "{output} in {:.1}s",
-            started.elapsed().as_secs_f64()
-        ))),
+        Ok(()) => {
+            // Done carries the pure output path (used by "Open video");
+            // the elapsed time goes in its own log line.
+            emitter.log(format!("[done] {output} in {:.1}s", started.elapsed().as_secs_f64()));
+            emitter.emit(JobEvent::Done(output));
+        }
         Err(e) => emitter.emit(JobEvent::Failed(e)),
     }
 }
@@ -1195,15 +1322,105 @@ fn log_advanced_log(
         pipe_format.ffmpeg_fmt, pipe_format.ffmpeg_bpp
     ));
     log(format!(
-        "sizes: process {}x{} -> encode {}x{} @ {target_fps} fps | upscale-to: {}",
-        interp_w, interp_h, encode_w, encode_h, opts.upscale_to
+        "sizes: process {}x{} -> encode {}x{} @ {target_fps} fps | upscale-to: {} | output: {}",
+        interp_w, interp_h, encode_w, encode_h, opts.upscale_to,
+        if input_is_gif(&opts.input) { "gif" } else { "mp4" }
     ));
     log(format!(
-        "pipeline: {mode_label} | vaapi: {} | gpu-decode: {} | gpu-upscale: {} | scene-detect: {} | big-pipes: {} | audio: {} | preview: {}",
+        "pipeline: {mode_label} | vaapi: {} | gpu-decode: {} | gpu-upscale: {} | scene-detect: {} | big-pipes: {} | audio: {} | preview: {} | watermark: {}",
         on_off(opts.vaapi), on_off(opts.gpu_decode), on_off(opts.gpu_upscale),
         on_off(opts.scene_detect), on_off(opts.big_pipes),
-        on_off(opts.audio), on_off(opts.preview)
+        on_off(opts.audio), on_off(opts.preview), on_off(opts.watermark)
     ));
+}
+
+fn ffmpeg_has_drawtext(ffmpeg: &str) -> bool {
+    let Ok(out) = command(ffmpeg).args(["-hide_banner", "-filters"]).output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().any(|l| l.contains(" drawtext "))
+}
+
+fn find_watermark_font() -> Option<String> {
+    #[cfg(windows)]
+    let candidates: &[&str] = &[
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\calibri.ttf",
+    ];
+    #[cfg(target_os = "macos")]
+    let candidates: &[&str] = &[
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Supplemental/Helvetica.ttc",
+        "/Library/Fonts/Arial.ttf",
+        "/System/Library/Fonts/SFNS.ttf",
+    ];
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let candidates: &[&str] = &[
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    ];
+    for c in candidates {
+        if Path::new(c).exists() {
+            return Some((*c).to_string());
+        }
+    }
+    // Fallback: first real font found under the system font tree
+    // (depth-limited, preferring common sans families by filename).
+    #[cfg(not(windows))]
+    {
+        fn walk(dir: &Path, depth: u32, found: &mut Vec<String>) {
+            if depth == 0 {
+                return;
+            }
+            let Ok(entries) = fs::read_dir(dir) else { return };
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, depth - 1, found);
+                } else if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
+                    if ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") {
+                        found.push(p.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        let mut fonts: Vec<String> = Vec::new();
+        walk(Path::new("/usr/share/fonts"), 3, &mut fonts);
+        for pref in ["DejaVuSans", "LiberationSans", "NotoSans", "FreeSans"] {
+            if let Some(f) = fonts.iter().find(|f| f.contains(pref)) {
+                return Some(f.clone());
+            }
+        }
+        return fonts.into_iter().next();
+    }
+    #[cfg(windows)]
+    None
+}
+
+/// Semi-transparent bottom-right "lsfg-vfi" text segment (with trailing
+/// comma) for splicing into a software-frame section of a filter chain.
+fn watermark_segment(font: &str, frame_h: u32) -> String {
+    // Sized relative to the picture (about 1/8 of frame height) and
+    // inset from the corner so it sits on the video, not the edge.
+    let fs = (frame_h / 8).clamp(24, 144);
+    let margin = (fs / 2).max(16);
+    let border = (fs / 4).max(4);
+    let esc = font
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'");
+    format!(
+        "drawtext=fontfile='{esc}':text='lsfg-vfi':fontsize={fs}:fontcolor=white@0.65:box=1:boxcolor=black@0.3:boxborderw={border}:x=w-text_w-{margin}:y=h-text_h-{margin},"
+    )
 }
 
 fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) -> Result<(), String> {
@@ -1464,7 +1681,22 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     }
 
     let mut decode_args: Vec<String> = vec![];
-    if opts.gpu_decode && cfg!(target_os = "linux") && pipe_format.is_plain_rgba() {
+    // Software-only codecs (e.g. GIF's palette frames) cannot go
+    // through VA-API hwupload ("Function not implemented"); probe the
+    // codec and fall back to CPU decode for those.
+    let gpu_decode = opts.gpu_decode && cfg!(target_os = "linux") && pipe_format.is_plain_rgba() && {
+        match probe(&opts.input, Some(opts.ffprobe.clone())) {
+            Ok(info) if info.codec == "gif" || info.pix_fmt == "pal8" => {
+                emitter.log(format!(
+                    "[bridge] GPU decode unavailable for {} codec; using CPU decode",
+                    info.codec
+                ));
+                false
+            }
+            _ => true,
+        }
+    };
+    if gpu_decode {
         decode_args.extend([
             "-v".into(), "error".into(), "-y".into(),
             "-hwaccel".into(), "vaapi".into(),
@@ -1504,7 +1736,13 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
         "-progress".into(), "pipe:2".into(), "-nostats".into(),
         "-stats_period".into(), "0.1".into(),
     ];
-    if opts.vaapi && !cfg!(target_os = "macos") {
+    let is_gif = input_is_gif(&opts.input);
+    let (pre_w, pre_h) = if opts.upscale && opts.upscale_to > encode_h {
+        upscale_dims(&opts)
+    } else {
+        (encode_w, encode_h)
+    };
+    if opts.vaapi && !cfg!(target_os = "macos") && !is_gif && pre_w <= 4096 && pre_h <= 4096 {
         encode_args.extend([
             "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
             "-filter_hw_device".into(), "va".into(),
@@ -1517,22 +1755,131 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
         "-r".into(), format!("{target_fps}"),
         "-i".into(), if !shm_out.is_empty() { shm_out.clone() } else { "-".into() },
     ]);
-    if opts.audio {
+    if opts.audio && !is_gif {
         encode_args.extend(["-i".into(), opts.input.clone()]);
     }
+    // is_gif derived above from the input extension.
+    // GIF export: build a palette from the source (first 300 frames at
+    // output size) for paletteuse; fall back to direct rgb8 if that
+    // fails. Palette path is cleaned up at the end of the run.
+    let gif_palette: Option<String> = if is_gif {
+        let palette_path = std::env::temp_dir()
+            .join(format!("lsfg-vfi-palette-{}.png", std::process::id()));
+        let palette_s = palette_path.to_string_lossy().into_owned();
+        let (pw, ph) = if opts.upscale && opts.upscale_to > encode_h {
+            upscale_dims(&opts)
+        } else {
+            (encode_w, encode_h)
+        };
+        let st = command(&opts.ffmpeg)
+            .args([
+                "-v", "error", "-y",
+                "-i", &opts.input,
+                "-frames:v", "300",
+                "-vf", &format!("scale={pw}:{ph}:flags=lanczos,palettegen=stats_mode=diff"),
+                &palette_s,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match st {
+            Ok(s) if s.success() && palette_path.exists() => Some(palette_s),
+            _ => {
+                emitter.log("[bridge] gif palette generation failed; using direct rgb8 conversion".to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
     let upscale = upscale_filter(&opts, scaled);
-    let gpu_scale = opts.vaapi && opts.gpu_upscale && opts.upscale && opts.upscale_to > 0
+    // VA-API encoders commonly cap at 4096x4096 (e.g. Intel UHD 620
+    // reports exactly that); outputs above that (e.g. 8K upscale)
+    // must fall back to CPU encode or ffmpeg fails to open the encoder.
+    let (enc_out_w, enc_out_h) = if opts.upscale && opts.upscale_to > encode_h {
+        upscale_dims(&opts)
+    } else {
+        (encode_w, encode_h)
+    };
+    let vaapi_over_limit = enc_out_w > 4096 || enc_out_h > 4096;
+    let vaapi_encode = opts.vaapi && !vaapi_over_limit;
+    if vaapi_over_limit && opts.vaapi && !is_gif {
+        emitter.log(format!(
+            "[bridge] output {enc_out_w}x{enc_out_h} exceeds VA-API encode limit (4096); using CPU encode"
+        ));
+    }
+    let gpu_scale = vaapi_encode && opts.gpu_upscale && opts.upscale && opts.upscale_to > 0
         && !cfg!(target_os = "macos");
+    // Optional semi-transparent "lsfg-vfi" watermark, burned in on
+    // software frames before any hwupload. Missing font/filter means
+    // skip with a warning, never fail the encode.
+    let watermark_seg = if opts.watermark {
+        match find_watermark_font().filter(|_| ffmpeg_has_drawtext(&opts.ffmpeg)) {
+            Some(font) => {
+                emitter.log("[bridge] watermark: lsfg-vfi (bottom-right)".to_string());
+                watermark_segment(&font, encode_h)
+            }
+            None => {
+                emitter.log("[bridge] watermark requested but no usable font/drawtext available; skipping".to_string());
+                String::new()
+            }
+        }
+    } else {
+        String::new()
+    };
+    let wm = watermark_seg.as_str();
     let video_filter = if gpu_scale {
         let (w, h) = upscale_dims(&opts);
-        format!("format=nv12,hwupload,scale_vaapi=w={w}:h={h}")
-    } else if opts.vaapi && !cfg!(target_os = "macos") {
-        format!("{upscale}format=nv12,hwupload")
+        format!("{wm}format=nv12,hwupload,scale_vaapi=w={w}:h={h}")
+    } else if vaapi_encode && !cfg!(target_os = "macos") {
+        format!("{upscale}{wm}format=nv12,hwupload")
     } else {
-        format!("{upscale}format=yuv420p")
+        format!("{upscale}{wm}format=yuv420p")
     };
-    encode_args.extend(encode_video_args(&opts, &video_filter));
-    if opts.audio {
+    if is_gif {
+        let (out_w, out_h) = if opts.upscale && opts.upscale_to > encode_h {
+            upscale_dims(&opts)
+        } else {
+            (encode_w, encode_h)
+        };
+        let mut gf = String::new();
+        if out_w != encode_w || out_h != encode_h {
+            gf.push_str(&format!("scale={out_w}:{out_h}:flags=lanczos,"));
+        }
+        gf.push_str(wm);
+        if let Some(p) = &gif_palette {
+            // paletteuse takes the palette as a second input stream
+            // (input 1; audio is skipped for GIF), so this needs a
+            // filter_complex rather than a simple -vf chain.
+            encode_args.extend([
+                "-i".into(), p.clone(),
+            ]);
+            encode_args.extend([
+                "-filter_complex".into(), format!("[0:v]{gf}paletteuse[vout]"),
+                "-map".into(), "[vout]".into(),
+                "-c:v".into(), "gif".into(),
+                "-loop".into(), "0".into(),
+            ]);
+        } else {
+            gf.push_str("format=rgb8");
+            encode_args.extend([
+                "-vf".into(), gf,
+                "-c:v".into(), "gif".into(),
+                "-loop".into(), "0".into(),
+            ]);
+        }
+    } else {
+        let enc_opts = if vaapi_over_limit {
+        let mut o = opts.clone();
+        o.vaapi = false;
+        o
+    } else {
+        opts.clone()
+    };
+    encode_args.extend(encode_video_args(&enc_opts, &video_filter));
+    }
+    if opts.audio && !is_gif {
         encode_args.extend([
             "-map".into(), "0:v:0".into(),
             "-map".into(), "1:a:0?".into(),
@@ -1543,19 +1890,26 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
 
     let preview_stop = Arc::new(AtomicBool::new(false));
     // The preview encoder reads bridge output directly, so it cannot be
-    // used with the 10/16-bit packing threads in between.
-    if opts.preview && shm_in.is_empty() && pipe_format.is_plain_rgba() {
+    // used with the 10/16-bit packing threads in between. GIF export
+    // also skips the preview path (its encode is MP4-oriented).
+    if opts.preview && shm_in.is_empty() && pipe_format.is_plain_rgba() && !is_gif {
         let input = if shm_out.is_empty() { "-" } else { shm_out.as_str() };
         encode_args = preview_encode_args(&opts, encode_w, encode_h, target_fps, scaled, input);
         let _ = fs::remove_file(preview_path());
         let stop = Arc::clone(&preview_stop);
         let em = emitter.clone();
+        // Poll at the configured preview fps (the old fixed 500ms
+        // poll capped visible updates at ~2 fps regardless of the
+        // setting). Skip torn reads: a complete JPEG ends in FF D9.
+        let preview_fps = if opts.preview_fps == 0 { 15 } else { opts.preview_fps };
+        let interval = Duration::from_millis((1000 / preview_fps).max(16) as u64);
         thread::spawn(move || {
             let mut last: Vec<u8> = Vec::new();
             while !stop.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(500));
+                thread::sleep(interval);
                 if let Ok(bytes) = fs::read(preview_path()) {
-                    if !bytes.is_empty() && bytes != last {
+                    let complete = bytes.len() >= 2 && bytes[bytes.len() - 2..] == [0xFF, 0xD9];
+                    if complete && !bytes.is_empty() && bytes != last {
                         last = bytes.clone();
                         em.emit(JobEvent::Preview(bytes));
                     }
@@ -1723,6 +2077,9 @@ fn run_pipeline_inner(opts_owned: RunOptions, emitter: &Emitter, pids: &Pids) ->
     }
     let _ = fs::remove_file(&shm_in);
     let _ = fs::remove_file(&shm_out);
+    if let Some(p) = &gif_palette {
+        let _ = fs::remove_file(p);
+    }
     result
 }
 
@@ -2195,7 +2552,7 @@ fn bench_upscale_only(
     let seconds = 3.0f64;
     let expected_frames = (opts.fps * seconds).round() as u64;
     let mut trials: Vec<bool> = vec![opts.gpu_upscale];
-    if opts.vaapi && cfg!(target_os = "linux") {
+    if opts.vaapi && cfg!(target_os = "linux") && uw <= 4096 && uh <= 4096 {
         trials.push(!opts.gpu_upscale);
     }
     let mut best: Option<BenchResult> = None;
@@ -2218,7 +2575,7 @@ fn bench_upscale_only(
             "-v".into(), "error".into(),
             "-progress".into(), "pipe:2".into(), "-nostats".into(),
         ];
-        if opts.vaapi && !cfg!(target_os = "macos") && !cfg!(windows) {
+        if opts.vaapi && !cfg!(target_os = "macos") && !cfg!(windows) && uw <= 4096 && uh <= 4096 {
             eargs.extend([
                 "-init_hw_device".into(), "vaapi=va:/dev/dri/renderD128".into(),
                 "-filter_hw_device".into(), "va".into(),
@@ -2231,7 +2588,7 @@ fn bench_upscale_only(
             "-i".into(), "-".into(),
         ]);
         let enc_scaled = uw != opts.width || uh != opts.height;
-        if opts.vaapi && cfg!(target_os = "linux") {
+        if opts.vaapi && cfg!(target_os = "linux") && uw <= 4096 && uh <= 4096 {
             let filter = if gpu_upscale && enc_scaled {
                 format!("format=nv12,hwupload,scale_vaapi=w={uw}:h={uh}")
             } else if enc_scaled {
