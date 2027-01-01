@@ -98,8 +98,12 @@ if [ -z "$ROOT" ]; then
       echo "Updating cached lsfg-vfi source to $LSFG_VFI_VERSION"
       # A tag fetched by name lands in FETCH_HEAD without creating a local
       # ref; checking out the version string would be parsed as a path.
+      # The cache is script-managed (build artifacts are untracked and
+      # survive), so force the checkout: local modifications to tracked
+      # files (e.g. a Cargo.lock touched by a previous build) must not
+      # block updating, especially when the new version deletes files.
       git -C "$REPO_DIR" fetch --depth 1 origin "$LSFG_VFI_VERSION" &&
-        git -C "$REPO_DIR" checkout --detach FETCH_HEAD
+        git -C "$REPO_DIR" checkout -f --detach FETCH_HEAD
     else
       # Missing or stale/partial clone — fetch a fresh one so `make` works.
       echo "Fetching lsfg-vfi $LSFG_VFI_VERSION into $REPO_DIR"
